@@ -11,6 +11,7 @@ import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
 import net.fabricmc.fabric.api.client.message.v1.ClientSendMessageEvents;
 import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
+import net.fabricmc.fabric.api.client.rendering.v1.world.WorldRenderEvents;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.gui.DrawContext;
 import net.minecraft.client.gui.screen.Screen;
@@ -20,10 +21,13 @@ import net.minecraft.item.Items;
 import net.minecraft.text.Text;
 import net.minecraft.util.Identifier;
 import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Vec3d;
+import net.minecraft.world.debug.gizmo.GizmoDrawing;
 import org.lwjgl.glfw.GLFW;
 
 import java.nio.file.Path;
 import java.util.Locale;
+import java.util.Optional;
 import java.util.UUID;
 
 public final class SmartAtbClient implements ClientModInitializer {
@@ -36,6 +40,7 @@ public final class SmartAtbClient implements ClientModInitializer {
     private KeyBinding openMenuKey;
     private KeyBinding toggleBuildKey;
     private KeyBinding easyPlaceKey;
+    private BlockPos manualEasyPlaceTarget = null;
 
     @Override
     public void onInitializeClient() {
@@ -54,10 +59,16 @@ public final class SmartAtbClient implements ClientModInitializer {
 
         ClientSendMessageEvents.ALLOW_CHAT.register(this::handleBbCommand);
         ClientTickEvents.END_CLIENT_TICK.register(this::onEndTick);
+
         HudElementRegistry.addLast(
             Identifier.of("smartatb", "progress_hud"),
             (drawContext, tickCounter) -> renderHud(drawContext)
         );
+
+        WorldRenderEvents.BEFORE_BLOCK_OUTLINE.register((context, hitResult) -> {
+            renderCyanTargetBeam();
+            return true;
+        });
     }
 
     private void onEndTick(MinecraftClient client) {
@@ -75,18 +86,73 @@ public final class SmartAtbClient implements ClientModInitializer {
             }
         }
 
+        manualEasyPlaceTarget = null;
         if (!engine.isRunning() && Config.get().easyPlaceEnabled && client.player != null && client.world != null) {
             if (easyPlaceKey.isPressed()) {
-                LitematicaBridge.raycastSchematicTarget(client, engine.getPlanner(), Config.get().maxPlaceReach)
-                    .ifPresent(hit -> engine.getEasyPlace().tryAssistManualPlace(
+                Optional<LitematicaBridge.SchematicHit> hitOpt =
+                    LitematicaBridge.raycastSchematicTarget(client, engine.getPlanner(), Config.get().maxPlaceReach);
+                if (hitOpt.isPresent()) {
+                    LitematicaBridge.SchematicHit hit = hitOpt.get();
+                    manualEasyPlaceTarget = hit.pos();
+                    engine.getEasyPlace().tryAssistManualPlace(
                         client, hit.pos(), hit.state(), engine.getDelay(), engine.getRotator()
-                    ));
+                    );
+                }
             } else {
                 engine.getEasyPlace().releaseManualSneakIfHeld(client);
             }
         }
 
         engine.onTick(client);
+    }
+
+    private void renderCyanTargetBeam() {
+        if (!Config.get().showCyanBeam) return;
+        MinecraftClient client = MinecraftClient.getInstance();
+        if (client.player == null || client.world == null) return;
+
+        BlockPos targetBlock = engine.getCurrentTargetBlock();
+        Vec3d targetPoint = engine.getCurrentTargetPoint();
+        if (targetBlock == null && manualEasyPlaceTarget != null) {
+            targetBlock = manualEasyPlaceTarget;
+            targetPoint = Vec3d.ofCenter(targetBlock);
+        }
+        if (targetBlock == null || targetPoint == null) return;
+
+        Vec3d eye = client.player.getEyePos();
+        Vec3d look = client.player.getRotationVec(1.0f);
+        Vec3d start = eye.add(look.multiply(0.45)).add(0.0, -0.18, 0.0);
+
+        int cyanBeam = 0xFF00D8FF;
+        int cyanBox  = 0xFF38BDF8;
+
+        GizmoDrawing.line(start, targetPoint, cyanBeam, 3.0f);
+        drawWireBox(targetBlock, cyanBox, 2.0f);
+    }
+
+    private void drawWireBox(BlockPos pos, int color, float width) {
+        double x1 = pos.getX(), y1 = pos.getY(), z1 = pos.getZ();
+        double x2 = x1 + 1.0, y2 = y1 + 1.0, z2 = z1 + 1.0;
+
+        Vec3d p000 = new Vec3d(x1, y1, z1), p100 = new Vec3d(x2, y1, z1);
+        Vec3d p010 = new Vec3d(x1, y2, z1), p110 = new Vec3d(x2, y2, z1);
+        Vec3d p001 = new Vec3d(x1, y1, z2), p101 = new Vec3d(x2, y1, z2);
+        Vec3d p011 = new Vec3d(x1, y2, z2), p111 = new Vec3d(x2, y2, z2);
+
+        GizmoDrawing.line(p000, p100, color, width);
+        GizmoDrawing.line(p100, p101, color, width);
+        GizmoDrawing.line(p101, p001, color, width);
+        GizmoDrawing.line(p001, p000, color, width);
+
+        GizmoDrawing.line(p010, p110, color, width);
+        GizmoDrawing.line(p110, p111, color, width);
+        GizmoDrawing.line(p111, p011, color, width);
+        GizmoDrawing.line(p011, p010, color, width);
+
+        GizmoDrawing.line(p000, p010, color, width);
+        GizmoDrawing.line(p100, p110, color, width);
+        GizmoDrawing.line(p101, p111, color, width);
+        GizmoDrawing.line(p001, p011, color, width);
     }
 
     private boolean handleBbCommand(String raw) {
@@ -171,7 +237,7 @@ public final class SmartAtbClient implements ClientModInitializer {
 
         int x = 10, y = 10, w = 240, h = 68;
         ctx.fill(x, y, x + w, y + h, 0xAA141821);
-        ctx.fill(x, y, x + w, y + 2, engine.isRunning() ? 0xFF38D39F : 0xFF6B7280);
+        ctx.fill(x, y, x + w, y + 2, engine.isRunning() ? 0xFF00D8FF : 0xFF6B7280);
 
         String title = "SmartATB [" + (engine.isRunning() ? "ON" : "OFF") + "] " + engine.getPlanner().getLoadedName();
         ctx.drawText(client.textRenderer, title, x + 7, y + 6, 0xFFFFFFFF, true);
@@ -191,7 +257,7 @@ public final class SmartAtbClient implements ClientModInitializer {
         int bx = x + 7, by = y + 59, bw = w - 14;
         ctx.fill(bx, by, bx + bw, by + 4, 0xFF374151);
         int fw = (int) Math.round(bw * Math.max(0.0, Math.min(100.0, pct)) / 100.0);
-        ctx.fill(bx, by, bx + fw, by + 4, 0xFF38D39F);
+        ctx.fill(bx, by, bx + fw, by + 4, 0xFF00D8FF);
     }
 
     private static final class ConfigScreen extends Screen {
@@ -205,11 +271,21 @@ public final class SmartAtbClient implements ClientModInitializer {
         @Override
         protected void init() {
             Config cfg = Config.get();
-            int cx = this.width / 2, y = 36, bw = 240, bh = 20, gap = 24;
+            int cx = this.width / 2, y = 26, bw = 240, bh = 18, gap = 21;
 
             addBtn(cx, y, bw, bh, "AutoBuild (F10): " + onOff(engine.isRunning()), b -> {
                 engine.setRunning(!engine.isRunning(), MinecraftClient.getInstance());
                 b.setMessage(Text.literal("AutoBuild (F10): " + onOff(engine.isRunning())));
+            }); y += gap;
+
+            addBtn(cx, y, bw, bh, "Dat goc & leo len moi tang: " + onOff(cfg.cornerStepUpPerLayer), b -> {
+                cfg.cornerStepUpPerLayer = !cfg.cornerStepUpPerLayer;
+                b.setMessage(Text.literal("Dat goc & leo len moi tang: " + onOff(cfg.cornerStepUpPerLayer)));
+            }); y += gap;
+
+            addBtn(cx, y, bw, bh, "Tia xanh lam chi block dat: " + onOff(cfg.showCyanBeam), b -> {
+                cfg.showCyanBeam = !cfg.showCyanBeam;
+                b.setMessage(Text.literal("Tia xanh lam chi block dat: " + onOff(cfg.showCyanBeam)));
             }); y += gap;
 
             addBtn(cx, y, bw, bh, "Ngoi Sneak khi dat: " + onOff(cfg.sneakBeforePlace), b -> {
@@ -242,7 +318,7 @@ public final class SmartAtbClient implements ClientModInitializer {
                 if (cfg.coopEnabled) engine.getCoop().startNetwork();
                 else engine.getCoop().stopNetwork();
                 b.setMessage(Text.literal("Co-op (" + cfg.coopTotalWorkers + " acc): " + onOff(cfg.coopEnabled)));
-            }); y += gap + 6;
+            }); y += gap + 4;
 
             this.addDrawableChild(ButtonWidget.builder(Text.literal("Dong"), b -> this.close())
                 .dimensions(cx - 60, y, 120, bh).build());
@@ -258,8 +334,8 @@ public final class SmartAtbClient implements ClientModInitializer {
         @Override
         public void render(DrawContext context, int mouseX, int mouseY, float delta) {
             super.render(context, mouseX, mouseY, delta);
-            context.drawCenteredTextWithShadow(this.textRenderer, this.title, this.width / 2, 14, 0xFFFFFFFF);
+            context.drawCenteredTextWithShadow(this.textRenderer, this.title, this.width / 2, 10, 0xFFFFFFFF);
         }
     }
                    }
-                   
+                                                                    
