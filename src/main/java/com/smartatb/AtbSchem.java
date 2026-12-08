@@ -221,6 +221,44 @@ public final class AtbSchem {
             return s != null ? Optional.of(new Entry(pos, s)) : Optional.empty();
         }
 
+        public Optional<Task> getCornerAnchorTask(ClientWorld world, BlockPos playerPos, PlayerInventory inv, CoopSync coop) {
+            List<BlockPos> layer = layers.getOrDefault(currentY, List.of());
+            if (layer.isEmpty()) return Optional.empty();
+
+            int minX = Integer.MAX_VALUE, maxX = Integer.MIN_VALUE, minZ = Integer.MAX_VALUE, maxZ = Integer.MIN_VALUE;
+            for (BlockPos p : layer) {
+                if (coop != null && coop.isEnabled() && !coop.isInMySector(p)) continue;
+                minX = Math.min(minX, p.getX()); maxX = Math.max(maxX, p.getX());
+                minZ = Math.min(minZ, p.getZ()); maxZ = Math.max(maxZ, p.getZ());
+            }
+            if (minX > maxX) return Optional.empty();
+
+            BlockPos[] corners = {
+                new BlockPos(minX, currentY, minZ), new BlockPos(maxX, currentY, minZ),
+                new BlockPos(minX, currentY, maxZ), new BlockPos(maxX, currentY, maxZ)
+            };
+            BlockPos chosenCorner = Arrays.stream(corners)
+                .min(Comparator.comparingDouble(c -> c.getSquaredDistance(playerPos)))
+                .orElse(corners[0]);
+
+            BlockPos bestPos = null;
+            double bestScore = Double.MAX_VALUE;
+            for (BlockPos p : layer) {
+                if (coop != null && coop.isEnabled() && !coop.isInMySector(p)) continue;
+                BlockState exp = map.get(p);
+                Item item = exp.getBlock().asItem();
+                if (item != Items.AIR && !InvHelper.hasItemAnywhere(inv, item)) continue;
+                if (!hasAnySupportNeighbor(world, p) && !isMatch(world.getBlockState(p), exp)) continue;
+
+                double sc = Math.sqrt(p.getSquaredDistance(chosenCorner)) + (classify(exp) == Phase.SOLID ? 0.0 : 12.0);
+                if (sc < bestScore) { bestScore = sc; bestPos = p; }
+            }
+            if (bestPos == null) return Optional.empty();
+            BlockState exp = map.get(bestPos), act = world.getBlockState(bestPos);
+            boolean needsBreak = !isMatch(act, exp) && !act.isAir() && !act.isReplaceable();
+            return Optional.of(new Task(bestPos, exp, classify(exp), needsBreak));
+        }
+
         public Map<Item, Integer> computeMissingForCurrentLayer(ClientWorld world, PlayerInventory inv, CoopSync coop) {
             Map<Item, Integer> req = new LinkedHashMap<>();
             for (BlockPos pos : layers.getOrDefault(currentY, List.of())) {
@@ -241,8 +279,7 @@ public final class AtbSchem {
         public Optional<Task> selectNext(ClientWorld world, BlockPos playerPos, PlayerInventory inv, CoopSync coop) {
             long now = System.currentTimeMillis();
             while (currentY <= maxY) {
-                List<Task> ready = new ArrayList<>();
-                List<Task> delayedFallback = new ArrayList<>();
+                List<Task> ready = new ArrayList<>(), delayedFallback = new ArrayList<>();
                 boolean unfinished = false;
 
                 for (BlockPos pos : layers.getOrDefault(currentY, List.of())) {
@@ -257,17 +294,13 @@ public final class AtbSchem {
                     if (!needsBreak && !hasAnySupportNeighbor(world, pos)) continue;
 
                     Task task = new Task(pos, exp, classify(exp), needsBreak);
-                    if (deferred.getOrDefault(pos, 0L) <= now) {
-                        ready.add(task);
-                    } else {
-                        delayedFallback.add(task);
-                    }
+                    if (deferred.getOrDefault(pos, 0L) <= now) ready.add(task);
+                    else delayedFallback.add(task);
                 }
 
                 if (!unfinished) {
                     if (coop != null && coop.isEnabled() && !coop.tryAdvanceLayer(currentY)) return Optional.empty();
-                    failCounts.clear();
-                    deferred.clear();
+                    failCounts.clear(); deferred.clear();
                     currentY++;
                     continue;
                 }
@@ -279,8 +312,7 @@ public final class AtbSchem {
                 return pool.stream().filter(t -> t.phase.prio == minP).min(Comparator.comparingDouble(t -> {
                     double d = Math.sqrt(t.pos.getSquaredDistance(playerPos));
                     double secPen = (coop != null && coop.isEnabled() && !coop.isInMySector(t.pos)) ? 20.0 : 0.0;
-                    double failPen = failCounts.getOrDefault(t.pos, 0) * 3.5;
-                    return d + secPen + failPen;
+                    return d + secPen + failCounts.getOrDefault(t.pos, 0) * 3.5;
                 }));
             }
             return Optional.empty();
@@ -317,18 +349,8 @@ public final class AtbSchem {
         }
 
         public void defer(BlockPos pos, long ms) { deferred.put(pos, System.currentTimeMillis() + ms); }
-
-        public void recordFail(BlockPos pos) {
-            int c = failCounts.merge(pos, 1, Integer::sum);
-            long waitMs = Math.min(8000L, 1200L * c);
-            defer(pos, waitMs);
-        }
-
-        public void clearFail(BlockPos pos) {
-            failCounts.remove(pos);
-            deferred.remove(pos);
-        }
-
+        public void recordFail(BlockPos pos) { defer(pos, Math.min(6000L, 900L * failCounts.merge(pos, 1, Integer::sum))); }
+        public void clearFail(BlockPos pos) { failCounts.remove(pos); deferred.remove(pos); }
         public int getCurrentY() { return currentY; }
         public int getMaxY() { return maxY; }
 
@@ -341,5 +363,5 @@ public final class AtbSchem {
             return (done * 100.0) / map.size();
         }
     }
-                           }
-          
+        }
+                        
