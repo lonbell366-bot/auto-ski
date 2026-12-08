@@ -23,14 +23,15 @@ public final class AtbCore {
 
     private AtbCore() {}
 
-    // ===================== 1. CONFIG =====================
     public static final class Config {
         private static final Config INSTANCE = new Config();
 
         public boolean sneakBeforePlace = true;
+        public boolean cornerStepUpPerLayer = true;
+        public boolean showCyanBeam = true;
         public boolean safeWalk = true;
         public boolean verifyServerBlockState = true;
-        public double maxPlaceReach = 4.35;
+        public double maxPlaceReach = 4.4;
         public int buildHotbarSlot = 7;
 
         public boolean easyPlaceEnabled = true;
@@ -47,7 +48,7 @@ public final class AtbCore {
         public int emptyBucketSellThreshold = 8;
 
         public boolean autoEatEnabled = true;
-        public int autoEatHungerThreshold = 6; // 3 cai dui = 6/20
+        public int autoEatHungerThreshold = 6;
         public int autoEatStopThreshold = 18;
         public int foodHotbarSlot = 8;
 
@@ -64,22 +65,21 @@ public final class AtbCore {
         public static Config get() { return INSTANCE; }
     }
 
-    // ===================== 2. 100% RANDOM DELAY (GAUSSIAN) =====================
     public static final class HumanDelay {
         public enum ActionType {
-            PLACE_BLOCK(115, 235, 162, 30),
-            BREAK_WRONG_BLOCK(140, 290, 200, 38),
-            SWITCH_HOTBAR(90, 205, 138, 26),
-            INVENTORY_SWAP(145, 310, 215, 42),
-            GUI_CLICK(170, 365, 250, 48),
-            GUI_OPEN_WAIT(360, 720, 510, 90),
-            GUI_CLOSE_WAIT(240, 520, 360, 70),
-            CHAT_COMMAND(400, 840, 590, 105),
-            ROTATE_RETARGET(55, 145, 92, 20),
-            PATH_STEP_TURN(55, 135, 88, 18),
+            PLACE_BLOCK(110, 225, 155, 28),
+            BREAK_WRONG_BLOCK(135, 280, 195, 36),
+            SWITCH_HOTBAR(85, 195, 130, 24),
+            INVENTORY_SWAP(140, 295, 205, 40),
+            GUI_CLICK(165, 355, 240, 45),
+            GUI_OPEN_WAIT(350, 700, 500, 85),
+            GUI_CLOSE_WAIT(230, 500, 350, 65),
+            CHAT_COMMAND(390, 820, 575, 100),
+            ROTATE_RETARGET(50, 135, 85, 18),
+            PATH_STEP_TURN(50, 130, 82, 18),
             SNEAK_TOGGLE(55, 135, 88, 18),
-            JUMP_ACTION(115, 235, 165, 28),
-            EAT_REACT(135, 275, 195, 35),
+            JUMP_ACTION(110, 225, 155, 26),
+            EAT_REACT(130, 265, 188, 34),
             COOP_SYNC_POLL(200, 380, 280, 40);
 
             final long minMs, maxMs;
@@ -95,7 +95,7 @@ public final class AtbCore {
 
         private final Map<ActionType, Long> nextAllowedTime = new EnumMap<>(ActionType.class);
         private int actionsSincePause = 0;
-        private int nextPauseThreshold = randomBetween(34, 68);
+        private int nextPauseThreshold = randomBetween(36, 72);
         private long globalPauseUntil = 0L;
 
         public boolean canAct(ActionType type) {
@@ -115,8 +115,8 @@ public final class AtbCore {
                 actionsSincePause++;
                 if (actionsSincePause >= nextPauseThreshold) {
                     actionsSincePause = 0;
-                    nextPauseThreshold = randomBetween(34, 68);
-                    long microPause = sampleGaussian(750, 2100, 1300, 340);
+                    nextPauseThreshold = randomBetween(36, 72);
+                    long microPause = sampleGaussian(700, 1950, 1200, 310);
                     globalPauseUntil = Math.max(globalPauseUntil, now + microPause);
                 }
             }
@@ -136,7 +136,6 @@ public final class AtbCore {
         }
     }
 
-    // ===================== 3. LEGIT ROTATION (BEZIER + GCD) =====================
     public static final class LegitRotator {
         private float startYaw, startPitch, targetYaw, targetPitch, ctrlYaw, ctrlPitch;
         private long animStartMs = 0L, animDurationMs = 0L;
@@ -175,7 +174,7 @@ public final class AtbCore {
             float deltaPitch = desiredPitch - player.getPitch();
             float angularDist = (float) Math.hypot(deltaYaw, deltaPitch);
 
-            if (angularDist < 1.2f) {
+            if (angularDist < 1.1f) {
                 active = false;
                 return;
             }
@@ -186,19 +185,19 @@ public final class AtbCore {
             this.targetPitch = desiredPitch;
 
             ThreadLocalRandom rng = ThreadLocalRandom.current();
-            float curveBias = (float) rng.nextDouble(-0.18, 0.18) * angularDist;
-            this.ctrlYaw = startYaw + deltaYaw * (float) rng.nextDouble(0.40, 0.60) + curveBias * 0.30f;
+            float curveBias = (float) rng.nextDouble(-0.16, 0.16) * angularDist;
+            this.ctrlYaw = startYaw + deltaYaw * (float) rng.nextDouble(0.40, 0.60) + curveBias * 0.28f;
             this.ctrlPitch = MathHelper.clamp(
-                startPitch + deltaPitch * (float) rng.nextDouble(0.38, 0.62) + curveBias * 0.18f,
+                startPitch + deltaPitch * (float) rng.nextDouble(0.38, 0.62) + curveBias * 0.16f,
                 -89.2f, 89.2f
             );
 
-            long baseMs = Math.round(95 + angularDist * rng.nextDouble(1.6, 2.7));
+            long baseMs = Math.round(85 + angularDist * rng.nextDouble(1.4, 2.4));
             this.animDurationMs = HumanDelay.sampleGaussian(
-                Math.max(85, baseMs - 40),
-                Math.min(540, baseMs + 90),
+                Math.max(75, baseMs - 35),
+                Math.min(480, baseMs + 80),
                 baseMs,
-                32.0
+                28.0
             );
             this.animStartMs = System.currentTimeMillis();
             this.active = true;
@@ -230,6 +229,14 @@ public final class AtbCore {
 
         public BlockHitResult verifyLegitRaycast(MinecraftClient client, BlockPos supportPos, Direction expectedFace, double maxReach) {
             if (client.player == null || client.world == null) return null;
+
+            if (client.crosshairTarget instanceof BlockHitResult ch
+                && ch.getType() == HitResult.Type.BLOCK
+                && ch.getBlockPos().equals(supportPos)
+                && ch.getSide() == expectedFace) {
+                return ch;
+            }
+
             Vec3d start = client.player.getEyePos();
             Vec3d end = start.add(client.player.getRotationVec(1.0f).multiply(maxReach));
 
@@ -248,7 +255,6 @@ public final class AtbCore {
         public void cancel() { active = false; }
     }
 
-    // ===================== 4. INVENTORY HELPER =====================
     public static final class InvHelper {
         public static int getSelectedSlot(PlayerInventory inv) { return inv.getSelectedSlot(); }
         public static void setSelectedSlot(PlayerInventory inv, int slot) { inv.setSelectedSlot(slot); }
@@ -318,5 +324,4 @@ public final class AtbCore {
             return s.getMaxDamage() == 0;
         }
     }
-                  }
-      
+        }
