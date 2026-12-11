@@ -182,10 +182,11 @@ public final class AtbSchem {
     private final Map<BlockPos, Long> deferred = new HashMap<>();
     private int currentY = 0, maxY = 0;
     private String loadedName = "Chua load";
+    private BlockPos lastPlacedPos = null;
 
     public void load(String name, Map<BlockPos, BlockState> blocks, CoopSync coop) {
       layers.clear(); map.clear(); failCounts.clear(); deferred.clear();
-      map.putAll(blocks); loadedName = name;
+      map.putAll(blocks); loadedName = name; lastPlacedPos = null;
       int minZ = Integer.MAX_VALUE, maxZ = Integer.MIN_VALUE;
       for (BlockPos p : blocks.keySet()) {
         layers.computeIfAbsent(p.getY(), k -> new ArrayList<>()).add(p);
@@ -198,6 +199,7 @@ public final class AtbSchem {
       }
     }
 
+    public void setLastPlacedPos(BlockPos pos) { this.lastPlacedPos = pos; }
     public boolean isLoaded() { return !map.isEmpty(); }
     public String getLoadedName() { return loadedName; }
     public Optional<Entry> getAt(BlockPos pos) {
@@ -267,7 +269,7 @@ public final class AtbSchem {
       long now = System.currentTimeMillis();
 
       while (currentY <= maxY) {
-        List<Task> inReachNow = new ArrayList<>();
+        List<Task> closeReady = new ArrayList<>();
         List<Task> walkReady = new ArrayList<>();
         List<Task> walkDelayed = new ArrayList<>();
         boolean unfinished = false;
@@ -286,8 +288,8 @@ public final class AtbSchem {
           Task t = new Task(pos, exp, classify(exp), needsBreak);
           boolean isDeferred = deferred.getOrDefault(pos, 0L) > now;
 
-          if (!isDeferred && AtbMovement.canActFromCurrentPos(client, player, t, easyPlace)) {
-            inReachNow.add(t);
+          if (!isDeferred && AtbMovement.canPlaceCloseAndLegit(client, player, t, easyPlace)) {
+            closeReady.add(t);
           } else if (!isDeferred) {
             walkReady.add(t);
           } else {
@@ -297,25 +299,30 @@ public final class AtbSchem {
 
         if (!unfinished) {
           if (coop != null && coop.isEnabled() && !coop.tryAdvanceLayer(currentY)) return Optional.empty();
-          failCounts.clear(); deferred.clear(); currentY++; continue;
+          failCounts.clear(); deferred.clear(); lastPlacedPos = null; currentY++; continue;
         }
 
-        if (!inReachNow.isEmpty()) {
-          int minP = inReachNow.stream().mapToInt(t -> t.phase.prio).min().orElse(0);
-          return inReachNow.stream().filter(t -> t.phase.prio == minP)
-            .min(Comparator.comparingDouble(t -> t.pos.getSquaredDistance(playerPos)));
+        if (!closeReady.isEmpty()) {
+          int minP = closeReady.stream().mapToInt(t -> t.phase.prio).min().orElse(0);
+          return closeReady.stream().filter(t -> t.phase.prio == minP)
+            .min(Comparator.comparingDouble(t -> scoreContinuity(t.pos, playerPos, coop)));
         }
 
         List<Task> pool = !walkReady.isEmpty() ? walkReady : walkDelayed;
         if (pool.isEmpty()) return Optional.empty();
         int minP = pool.stream().mapToInt(t -> t.phase.prio).min().orElse(0);
-        return pool.stream().filter(t -> t.phase.prio == minP).min(Comparator.comparingDouble(t ->
-          Math.sqrt(t.pos.getSquaredDistance(playerPos))
-            + ((coop != null && coop.isEnabled() && !coop.isInMySector(t.pos)) ? 24.0 : 0.0)
-            + failCounts.getOrDefault(t.pos, 0) * 2.5
-        ));
+        return pool.stream().filter(t -> t.phase.prio == minP)
+          .min(Comparator.comparingDouble(t -> scoreContinuity(t.pos, playerPos, coop)));
       }
       return Optional.empty();
+    }
+
+    private double scoreContinuity(BlockPos pos, BlockPos playerPos, CoopSync coop) {
+      double d = Math.sqrt(pos.getSquaredDistance(playerPos));
+      double secPen = (coop != null && coop.isEnabled() && !coop.isInMySector(pos)) ? 24.0 : 0.0;
+      double failPen = failCounts.getOrDefault(pos, 0) * 2.5;
+      double contBonus = (lastPlacedPos != null && pos.getSquaredDistance(lastPlacedPos) <= 2.2) ? -0.9 : 0.0;
+      return d + secPen + failPen + contBonus;
     }
 
     private boolean hasAnySupportNeighbor(ClientWorld world, BlockPos pos) {
