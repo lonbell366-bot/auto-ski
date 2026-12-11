@@ -27,14 +27,23 @@ public final class AtbMovement {
 
   private AtbMovement() {}
 
-  public static boolean canActFromCurrentPos(
+  public static boolean canPlaceCloseAndLegit(
     MinecraftClient client, ClientPlayerEntity player, LayerPlanner.Task t, AtbEasyPlace easyPlace
   ) {
     if (player.getBoundingBox().intersects(new Box(t.pos()))) return false;
-    double r = Config.get().maxPlaceReach;
-    if (player.getEyePos().squaredDistanceTo(Vec3d.ofCenter(t.pos())) > r * r) return false;
+    boolean hasDir = AtbEasyPlace.getRequiredPlayerLookDir(t.expected()) != null;
+    double allowedReach = hasDir ? Math.min(3.35, Config.get().maxPlaceReach) : Config.get().closePlaceReach;
+
+    if (player.getEyePos().squaredDistanceTo(Vec3d.ofCenter(t.pos())) > allowedReach * allowedReach) {
+      return false;
+    }
     if (t.needsBreak()) return true;
-    return easyPlace.solveVisiblePlacement(client.world, player, t.pos(), t.expected(), r).isPresent();
+    return easyPlace.solveLegitPlacement(client.world, player, t.pos(), t.expected(), allowedReach, true).isPresent();
+  }
+
+  public static boolean isPlayerStopped(ClientPlayerEntity player) {
+    Vec3d v = player.getVelocity();
+    return Math.hypot(v.x, v.z) < 0.045;
   }
 
   public static void followPathNode(
@@ -47,7 +56,7 @@ public final class AtbMovement {
     double dx = (node.getX() + 0.5) - p.getX();
     double dz = (node.getZ() + 0.5) - p.getZ();
     double dist = Math.hypot(dx, dz);
-    if (dist < 0.12) {
+    if (dist < 0.14) {
       releaseMoveKeys(client);
       return;
     }
@@ -61,7 +70,7 @@ public final class AtbMovement {
     }
 
     releaseSideKeys(client);
-    boolean walkForward = yawDiff < 32.0f;
+    boolean walkForward = yawDiff < 30.0f;
     client.options.forwardKey.setPressed(walkForward);
 
     boolean goingUp = node.getY() > p.getBlockPos().getY();
@@ -97,9 +106,9 @@ public final class AtbMovement {
     if (!rotator.isRotating() && yawDiff > 8f) {
       rotator.aimAngles(p, yaw, 20f, delay);
     }
-    client.options.forwardKey.setPressed(yawDiff < 38f);
+    client.options.forwardKey.setPressed(yawDiff < 36f);
 
-    if (yawDiff < 38f && dist <= 1.65 && p.isOnGround() && delay.canAct(HumanDelay.ActionType.JUMP_ACTION)) {
+    if (yawDiff < 36f && dist <= 1.65 && p.isOnGround() && delay.canAct(HumanDelay.ActionType.JUMP_ACTION)) {
       p.jump();
       delay.markActed(HumanDelay.ActionType.JUMP_ACTION);
     }
