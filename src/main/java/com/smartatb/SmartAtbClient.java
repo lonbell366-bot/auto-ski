@@ -64,6 +64,7 @@ public final class SmartAtbClient implements ClientModInitializer {
     ClientTickEvents.END_CLIENT_TICK.register(this::onEndTick);
 
     UseBlockCallback.EVENT.register((player, world, hand, hitResult) -> {
+      if (AtbEasyPlace.internalPlacing) return ActionResult.PASS;
       if (!world.isClient() || hand != Hand.MAIN_HAND || engine.isRunning() || !Config.get().easyPlaceEnabled) {
         return ActionResult.PASS;
       }
@@ -226,20 +227,15 @@ public final class SmartAtbClient implements ClientModInitializer {
     Config cfg = Config.get();
     try {
       if (args.length >= 4 && args[2].equalsIgnoreCase("host")) {
-        cfg.coopEnabled = true;
-        cfg.coopIsHost = true;
-        cfg.coopSectorIndex = 0;
+        cfg.coopEnabled = true; cfg.coopIsHost = true; cfg.coopSectorIndex = 0;
         cfg.coopTotalWorkers = Integer.parseInt(args[3]);
         cfg.coopPort = args.length >= 5 ? Integer.parseInt(args[4]) : 25590;
         engine.getCoop().startNetwork();
         chat(client, "§aCo-op HOST port " + cfg.coopPort + " (" + cfg.coopTotalWorkers + " acc)");
       } else if (args.length >= 7 && args[2].equalsIgnoreCase("join")) {
-        cfg.coopEnabled = true;
-        cfg.coopIsHost = false;
-        cfg.coopHostAddress = args[3];
-        cfg.coopPort = Integer.parseInt(args[4]);
-        cfg.coopSectorIndex = Integer.parseInt(args[5]);
-        cfg.coopTotalWorkers = Integer.parseInt(args[6]);
+        cfg.coopEnabled = true; cfg.coopIsHost = false;
+        cfg.coopHostAddress = args[3]; cfg.coopPort = Integer.parseInt(args[4]);
+        cfg.coopSectorIndex = Integer.parseInt(args[5]); cfg.coopTotalWorkers = Integer.parseInt(args[6]);
         engine.getCoop().startNetwork();
         chat(client, "§aCo-op WORKER sector " + cfg.coopSectorIndex + "/" + cfg.coopTotalWorkers);
       } else {
