@@ -161,7 +161,7 @@ public final class AtbWorld {
             climbTargetPos = blockPos; climbStartMs = now;
             path = pathfinder.findPathAdjacent(client.world, player.getBlockPos(), blockPos, coop);
             pathIdx = 0; state = State.CLIMB_BLOCK;
-            status = "Di len block tang Y=" + planner.getCurrentY();
+            status = "Leo len block tang Y=" + planner.getCurrentY();
         }
 
         private void handleClimbBlock(MinecraftClient client, ClientPlayerEntity player, long now) {
@@ -177,7 +177,7 @@ public final class AtbWorld {
             if (distXZ > 1.75 && pathIdx < path.size()) {
                 BlockPos node = path.get(pathIdx);
                 AtbMovement.stepSmoothlyTo(client, node, rotator, delay);
-                if (Math.hypot(player.getX() - (node.getX() + 0.5), player.getZ() - (node.getZ() + 0.5)) < 0.65) pathIdx++;
+                if (Math.hypot(player.getX() - (node.getX() + 0.5), player.getZ() - (node.getZ() + 0.5)) < 0.62) pathIdx++;
                 return;
             }
             AtbMovement.climbOntoBlock(client, climbTargetPos, rotator, delay);
@@ -189,29 +189,24 @@ public final class AtbWorld {
                 client.options.forwardKey.setPressed(false); beginAiming(client); return;
             }
             if (pathIdx >= path.size()) {
-                if (player.getEyePos().squaredDistanceTo(Vec3d.ofCenter(task.pos())) <= 18.0
-                    && player.getBlockPos().getY() >= planner.getCurrentY() + 1) {
-                    AtbMovement.sneakTowardTargetEdge(client, task.pos(), rotator, delay);
-                    if (now - lastMoveCheckMs > 1200L) { client.options.forwardKey.setPressed(false); beginAiming(client); }
-                    return;
-                }
-                client.options.forwardKey.setPressed(false); beginAiming(client); return;
+                client.options.forwardKey.setPressed(false);
+                if (AtbMovement.canActFromCurrentPos(client, player, task, easyPlace)) beginAiming(client);
+                else resetTaskWithFail(task.pos());
+                return;
             }
             if (now - lastMoveCheckMs > 1400L) {
                 double moved = Math.hypot(player.getX() - lastMoveX, player.getZ() - lastMoveZ);
                 lastMoveCheckMs = now; lastMoveX = player.getX(); lastMoveZ = player.getZ();
                 if (moved < 0.16) {
-                    if (player.isOnGround() && delay.canAct(HumanDelay.ActionType.JUMP_ACTION)) {
-                        player.jump(); delay.markActed(HumanDelay.ActionType.JUMP_ACTION);
-                    } else {
-                        AtbMovement.stopMove(client, false); resetTaskWithFail(task.pos()); return;
-                    }
+                    AtbMovement.stopMove(client, false);
+                    resetTaskWithFail(task.pos());
+                    return;
                 }
             }
             BlockPos node = path.get(pathIdx);
             AtbMovement.stepSmoothlyTo(client, node, rotator, delay);
             double distXZ = Math.hypot(player.getX() - (node.getX() + 0.5), player.getZ() - (node.getZ() + 0.5));
-            if (distXZ < 0.62 && Math.abs(player.getY() - node.getY()) <= 1.2) pathIdx++;
+            if (distXZ < 0.58 && Math.abs(player.getY() - node.getY()) <= 1.1) pathIdx++;
         }
 
         private void handleAiming(MinecraftClient client, ClientPlayerEntity player) {
@@ -236,6 +231,18 @@ public final class AtbWorld {
             Optional<AtbEasyPlace.PlacementPlan> solved = easyPlace.solveVisiblePlacement(client.world, player, task.pos(), task.expected(), Config.get().maxPlaceReach);
             if (solved.isEmpty()) { resetTaskWithFail(task.pos()); return; }
             plan = solved.get();
+
+            if (plan.requiredLookDir() != null) {
+                if (AtbEasyPlace.doAnglesMatchDirection(player.getYaw(), player.getPitch(), plan.requiredLookDir(), plan.lookNeedsFull3D())) {
+                    state = State.ACTING; return;
+                }
+                if (!delay.canAct(HumanDelay.ActionType.ROTATE_RETARGET)) return;
+                float[] ang = AtbEasyPlace.computeTargetAngles(plan.requiredLookDir(), plan.lookNeedsFull3D(), player.getYaw());
+                rotator.aimAngles(player, ang[0], ang[1], delay);
+                state = State.ACTING;
+                return;
+            }
+
             if (rotator.verifyLegitRaycast(client, plan.supportPos(), plan.supportFace(), Config.get().maxPlaceReach) != null) { state = State.ACTING; return; }
             if (!delay.canAct(HumanDelay.ActionType.ROTATE_RETARGET)) return;
             rotator.aimAt(player, plan.hitPoint(), delay); state = State.ACTING;
@@ -243,15 +250,27 @@ public final class AtbWorld {
 
         private void handleActing(MinecraftClient client, ClientPlayerEntity player, long now) {
             if (rotator.isRotating() || task == null || plan == null || !delay.canAct(HumanDelay.ActionType.PLACE_BLOCK)) return;
-            BlockHitResult hit = rotator.verifyLegitRaycast(client, plan.supportPos(), plan.supportFace(), Config.get().maxPlaceReach);
-            if (hit == null) {
-                if (aimRetryCount < 2) {
-                    aimRetryCount++;
-                    rotator.aimAt(player, LegitRotator.facePoint(plan.supportPos(), plan.supportFace(), 0.5, 0.5), delay);
+
+            BlockHitResult hit;
+            if (plan.requiredLookDir() != null) {
+                if (!AtbEasyPlace.doAnglesMatchDirection(player.getYaw(), player.getPitch(), plan.requiredLookDir(), plan.lookNeedsFull3D())) {
+                    float[] ang = AtbEasyPlace.computeTargetAngles(plan.requiredLookDir(), plan.lookNeedsFull3D(), player.getYaw());
+                    rotator.aimAngles(player, ang[0], ang[1], delay);
                     return;
                 }
-                resetTaskWithFail(task.pos()); return;
+                hit = new BlockHitResult(plan.hitPoint(), plan.supportFace(), plan.supportPos(), false);
+            } else {
+                hit = rotator.verifyLegitRaycast(client, plan.supportPos(), plan.supportFace(), Config.get().maxPlaceReach);
+                if (hit == null) {
+                    if (aimRetryCount < 2) {
+                        aimRetryCount++;
+                        rotator.aimAt(player, LegitRotator.facePoint(plan.supportPos(), plan.supportFace(), 0.5, 0.5), delay);
+                        return;
+                    }
+                    resetTaskWithFail(task.pos()); return;
+                }
             }
+
             AtbMovement.placeHit(client, player, hit, delay);
             if (Config.get().verifyServerBlockState) { verifyStartMs = now; state = State.VERIFYING; }
             else completeCurrentTask(client, player, now);
@@ -273,9 +292,10 @@ public final class AtbWorld {
             path = pathfinder.findPathToPlace(client.world, player.getBlockPos(), t.pos(), t.expected(), planner.getCurrentY(), coop);
             pathIdx = 0; lastMoveCheckMs = now; lastMoveX = player.getX(); lastMoveZ = player.getZ();
             if (path.isEmpty()) {
-                if (player.getBlockPos().getSquaredDistance(t.pos()) <= 36.0) { path = List.of(t.pos()); state = State.WALKING; }
-                else resetTaskWithFail(t.pos());
-            } else state = State.WALKING;
+                resetTaskWithFail(t.pos());
+            } else {
+                state = State.WALKING;
+            }
         }
 
         private void beginAiming(MinecraftClient client) {
