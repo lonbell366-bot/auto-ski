@@ -5,6 +5,7 @@ import com.smartatb.AtbCore.HumanDelay;
 import com.smartatb.AtbCore.LegitRotator;
 import com.smartatb.AtbSchem.LayerPlanner;
 import net.minecraft.block.BlockState;
+import net.minecraft.block.Blocks;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.network.ClientPlayerEntity;
 import net.minecraft.enchantment.Enchantments;
@@ -46,31 +47,33 @@ public final class AtbMovement {
     double dx = (node.getX() + 0.5) - p.getX();
     double dz = (node.getZ() + 0.5) - p.getZ();
     double dist = Math.hypot(dx, dz);
-    if (dist < 0.08) {
+    if (dist < 0.12) {
       releaseMoveKeys(client);
       return;
     }
 
-    BlockPos lookNode = path.get(Math.min(path.size() - 1, pathIdx + 2));
-    double ldx = (lookNode.getX() + 0.5) - p.getX();
-    double ldz = (lookNode.getZ() + 0.5) - p.getZ();
-    if (Math.hypot(ldx, ldz) > 1.5 && !rotator.isRotating() && delay.canAct(HumanDelay.ActionType.PATH_STEP_TURN)) {
-      float desiredYaw = (float) (Math.toDegrees(Math.atan2(ldz, ldx)) - 90.0);
-      if (Math.abs(MathHelper.wrapDegrees(desiredYaw - p.getYaw())) > 28.0f) {
-        rotator.aimAngles(p, desiredYaw, 18.0f, delay);
-        delay.markActed(HumanDelay.ActionType.PATH_STEP_TURN);
-      }
+    float desiredYaw = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0);
+    float yawDiff = Math.abs(MathHelper.wrapDegrees(desiredYaw - p.getYaw()));
+
+    if (!rotator.isRotating() && yawDiff > 6.5f && delay.canAct(HumanDelay.ActionType.PATH_STEP_TURN)) {
+      rotator.aimAngles(p, desiredYaw, 18.0f, delay);
+      delay.markActed(HumanDelay.ActionType.PATH_STEP_TURN);
     }
 
-    applyWasdVector(client, p, dx, dz);
+    releaseSideKeys(client);
+    boolean walkForward = yawDiff < 32.0f;
+    client.options.forwardKey.setPressed(walkForward);
 
     boolean goingUp = node.getY() > p.getBlockPos().getY();
+    boolean onIce = isStandingOnIce(client, p);
     boolean nearEdge = !goingUp && isMovingTowardDrop(client, p, dx / dist, dz / dist);
-    if (Config.get().safeWalk) {
-      client.options.sneakKey.setPressed(nearEdge);
+    boolean shouldSneak = nearEdge || (onIce && dist < 1.35);
+
+    if (Config.get().safeWalk || onIce) {
+      client.options.sneakKey.setPressed(shouldSneak);
     }
 
-    if (goingUp && dist <= 1.55 && p.isOnGround() && delay.canAct(HumanDelay.ActionType.JUMP_ACTION)) {
+    if (goingUp && walkForward && dist <= 1.55 && p.isOnGround() && delay.canAct(HumanDelay.ActionType.JUMP_ACTION)) {
       client.options.sneakKey.setPressed(false);
       p.jump();
       delay.markActed(HumanDelay.ActionType.JUMP_ACTION);
@@ -83,50 +86,36 @@ public final class AtbMovement {
     ClientPlayerEntity p = client.player;
     if (p == null || blockPos == null) return;
     client.options.sneakKey.setPressed(false);
+    releaseSideKeys(client);
 
     double dx = (blockPos.getX() + 0.5) - p.getX();
     double dz = (blockPos.getZ() + 0.5) - p.getZ();
     double dist = Math.hypot(dx, dz);
+    float yaw = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0);
+    float yawDiff = Math.abs(MathHelper.wrapDegrees(yaw - p.getYaw()));
 
-    if (!rotator.isRotating() && dist > 0.4) {
-      float yaw = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0);
-      if (Math.abs(MathHelper.wrapDegrees(yaw - p.getYaw())) > 20f) {
-        rotator.aimAngles(p, yaw, 20f, delay);
-      }
+    if (!rotator.isRotating() && yawDiff > 8f) {
+      rotator.aimAngles(p, yaw, 20f, delay);
     }
-    applyWasdVector(client, p, dx, dz);
+    client.options.forwardKey.setPressed(yawDiff < 38f);
 
-    if (dist <= 1.65 && p.isOnGround() && delay.canAct(HumanDelay.ActionType.JUMP_ACTION)) {
+    if (yawDiff < 38f && dist <= 1.65 && p.isOnGround() && delay.canAct(HumanDelay.ActionType.JUMP_ACTION)) {
       p.jump();
       delay.markActed(HumanDelay.ActionType.JUMP_ACTION);
     }
   }
 
-  private static void applyWasdVector(MinecraftClient client, ClientPlayerEntity p, double dx, double dz) {
-    double rad = Math.toRadians(p.getYaw());
-    double fx = -Math.sin(rad);
-    double fz = Math.cos(rad);
-    double rx = -fz;
-    double rz = fx;
-
-    double len = Math.hypot(dx, dz);
-    double nx = dx / len;
-    double nz = dz / len;
-
-    double forwardDot = nx * fx + nz * fz;
-    double rightDot = nx * rx + nz * rz;
-
-    client.options.forwardKey.setPressed(forwardDot > 0.25);
-    client.options.backKey.setPressed(forwardDot < -0.25);
-    client.options.rightKey.setPressed(rightDot > 0.25);
-    client.options.leftKey.setPressed(rightDot < -0.25);
+  private static boolean isStandingOnIce(MinecraftClient c, ClientPlayerEntity p) {
+    if (c.world == null) return false;
+    BlockState s = c.world.getBlockState(BlockPos.ofFloored(p.getX(), p.getY() - 0.25, p.getZ()));
+    return s.isOf(Blocks.ICE) || s.isOf(Blocks.PACKED_ICE) || s.isOf(Blocks.BLUE_ICE);
   }
 
   private static boolean isMovingTowardDrop(MinecraftClient c, ClientPlayerEntity p, double dirX, double dirZ) {
     if (c.world == null) return false;
     double feetY = p.getY() - 0.25;
     if (isAirFloor(c, p.getX(), feetY, p.getZ())) return true;
-    return isAirFloor(c, p.getX() + dirX * 0.34, feetY, p.getZ() + dirZ * 0.34);
+    return isAirFloor(c, p.getX() + dirX * 0.30, feetY, p.getZ() + dirZ * 0.30);
   }
 
   public static boolean keepSafeWalk(MinecraftClient c) {
@@ -139,12 +128,17 @@ public final class AtbMovement {
     return c.world.getBlockState(pos).getCollisionShape(c.world, pos).isEmpty();
   }
 
-  public static void releaseMoveKeys(MinecraftClient c) {
+  private static void releaseSideKeys(MinecraftClient c) {
     if (c == null || c.options == null) return;
-    c.options.forwardKey.setPressed(false);
     c.options.backKey.setPressed(false);
     c.options.leftKey.setPressed(false);
     c.options.rightKey.setPressed(false);
+  }
+
+  public static void releaseMoveKeys(MinecraftClient c) {
+    if (c == null || c.options == null) return;
+    c.options.forwardKey.setPressed(false);
+    releaseSideKeys(c);
   }
 
   public static void stopMove(MinecraftClient c, boolean releaseSneak) {
@@ -173,7 +167,13 @@ public final class AtbMovement {
   }
 
   public static void placeHit(MinecraftClient client, ClientPlayerEntity player, BlockHitResult hit, HumanDelay delay) {
-    ActionResult res = client.interactionManager.interactBlock(player, Hand.MAIN_HAND, hit);
+    ActionResult res;
+    AtbEasyPlace.internalPlacing = true;
+    try {
+      res = client.interactionManager.interactBlock(player, Hand.MAIN_HAND, hit);
+    } finally {
+      AtbEasyPlace.internalPlacing = false;
+    }
     if (res.isAccepted()) player.swingHand(Hand.MAIN_HAND);
     delay.markActed(HumanDelay.ActionType.PLACE_BLOCK);
   }
