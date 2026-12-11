@@ -34,6 +34,34 @@ public final class AtbMovement {
         return easyPlace.solveVisiblePlacement(client.world, player, t.pos(), t.expected(), r).isPresent();
     }
 
+    public static boolean keepSafeWalk(MinecraftClient c) {
+        if (!Config.get().safeWalk || c.player == null || c.world == null) return false;
+        ClientPlayerEntity p = c.player;
+        double feetY = p.getY() - 0.25;
+
+        if (isAirFloor(c, p.getX(), feetY, p.getZ())) return true;
+
+        double rad = Math.toRadians(p.getYaw());
+        double fx = -Math.sin(rad);
+        double fz = Math.cos(rad);
+        double rx = -fz, rz = fx;
+
+        double[] aheadDists = {0.32, 0.55};
+        for (double d : aheadDists) {
+            double ax = p.getX() + fx * d;
+            double az = p.getZ() + fz * d;
+            if (isAirFloor(c, ax, feetY, az)) return true;
+            if (isAirFloor(c, ax + rx * 0.28, feetY, az + rz * 0.28)) return true;
+            if (isAirFloor(c, ax - rx * 0.28, feetY, az - rz * 0.28)) return true;
+        }
+        return false;
+    }
+
+    private static boolean isAirFloor(MinecraftClient c, double x, double y, double z) {
+        BlockPos pos = BlockPos.ofFloored(x, y, z);
+        return c.world.getBlockState(pos).getCollisionShape(c.world, pos).isEmpty();
+    }
+
     public static void stepSmoothlyTo(
         MinecraftClient client, BlockPos node, LegitRotator rotator, HumanDelay delay
     ) {
@@ -48,11 +76,14 @@ public final class AtbMovement {
             rotator.aimAngles(p, desiredYaw, 18.0f, delay);
             delay.markActed(HumanDelay.ActionType.PATH_STEP_TURN);
         }
-        client.options.forwardKey.setPressed(yawDiff < 42.0f);
-        if (Config.get().safeWalk) {
-            client.options.sneakKey.setPressed(keepSafeWalk(client));
-        }
-        if (node.getY() > p.getBlockPos().getY() && p.isOnGround() && yawDiff < 35.0f
+
+        boolean needSneakEdge = keepSafeWalk(client);
+        client.options.sneakKey.setPressed(needSneakEdge);
+        client.options.forwardKey.setPressed(yawDiff < 38.0f);
+
+        if (node.getY() > p.getBlockPos().getY() && !needSneakEdge
+            && p.isOnGround() && yawDiff < 30.0f
+            && !isAirFloor(client, node.getX() + 0.5, node.getY() - 0.5, node.getZ() + 0.5)
             && delay.canAct(HumanDelay.ActionType.JUMP_ACTION)) {
             p.jump();
             delay.markActed(HumanDelay.ActionType.JUMP_ACTION);
@@ -69,7 +100,7 @@ public final class AtbMovement {
         double dz = (blockPos.getZ() + 0.5) - p.getZ();
         float yaw = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0);
         if (!rotator.isRotating() && Math.abs(MathHelper.wrapDegrees(yaw - p.getYaw())) > 8f) {
-            rotator.aimAngles(p, yaw, 25f, delay);
+            rotator.aimAngles(p, yaw, 22f, delay);
         }
         client.options.forwardKey.setPressed(true);
         double horizDist = Math.hypot(dx, dz);
@@ -77,25 +108,6 @@ public final class AtbMovement {
             p.jump();
             delay.markActed(HumanDelay.ActionType.JUMP_ACTION);
         }
-    }
-
-    public static void sneakTowardTargetEdge(MinecraftClient client, BlockPos targetPos, LegitRotator rotator, HumanDelay delay) {
-        ClientPlayerEntity p = client.player;
-        if (p == null) return;
-        client.options.sneakKey.setPressed(true);
-        double dx = (targetPos.getX() + 0.5) - p.getX();
-        double dz = (targetPos.getZ() + 0.5) - p.getZ();
-        float yaw = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0);
-        if (!rotator.isRotating() && Math.abs(MathHelper.wrapDegrees(yaw - p.getYaw())) > 10f) {
-            rotator.aimAngles(p, yaw, 45f, delay);
-        }
-        client.options.forwardKey.setPressed(true);
-    }
-
-    public static boolean keepSafeWalk(MinecraftClient c) {
-        if (!Config.get().safeWalk || c.player == null || c.world == null) return false;
-        BlockPos below = c.player.getBlockPos().down();
-        return c.world.getBlockState(below).getCollisionShape(c.world, below).isEmpty();
     }
 
     public static void stopMove(MinecraftClient c, boolean releaseSneak) {
