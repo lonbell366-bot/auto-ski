@@ -45,7 +45,7 @@ public final class AtbMovement {
         float yawDiff = Math.abs(MathHelper.wrapDegrees(desiredYaw - p.getYaw()));
 
         if (!rotator.isRotating() && yawDiff > 8.0f && delay.canAct(HumanDelay.ActionType.PATH_STEP_TURN)) {
-            rotator.aimAngles(p, desiredYaw, 15.0f, delay);
+            rotator.aimAngles(p, desiredYaw, 18.0f, delay);
             delay.markActed(HumanDelay.ActionType.PATH_STEP_TURN);
         }
         client.options.forwardKey.setPressed(yawDiff < 42.0f);
@@ -59,23 +59,37 @@ public final class AtbMovement {
         }
     }
 
-    public static void climbToCorner(
-        MinecraftClient client, BlockPos cornerPos, LegitRotator rotator, HumanDelay delay
+    public static void climbOntoBlock(
+        MinecraftClient client, BlockPos blockPos, LegitRotator rotator, HumanDelay delay
     ) {
         ClientPlayerEntity p = client.player;
-        if (p == null || cornerPos == null) return;
+        if (p == null || blockPos == null) return;
         client.options.sneakKey.setPressed(false);
-        double dx = (cornerPos.getX() + 0.5) - p.getX();
-        double dz = (cornerPos.getZ() + 0.5) - p.getZ();
+        double dx = (blockPos.getX() + 0.5) - p.getX();
+        double dz = (blockPos.getZ() + 0.5) - p.getZ();
         float yaw = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0);
         if (!rotator.isRotating() && Math.abs(MathHelper.wrapDegrees(yaw - p.getYaw())) > 8f) {
-            rotator.aimAngles(p, yaw, 20f, delay);
+            rotator.aimAngles(p, yaw, 25f, delay);
         }
         client.options.forwardKey.setPressed(true);
-        if (p.isOnGround() && delay.canAct(HumanDelay.ActionType.JUMP_ACTION)) {
+        double horizDist = Math.hypot(dx, dz);
+        if (horizDist <= 1.65 && p.isOnGround() && delay.canAct(HumanDelay.ActionType.JUMP_ACTION)) {
             p.jump();
             delay.markActed(HumanDelay.ActionType.JUMP_ACTION);
         }
+    }
+
+    public static void sneakTowardTargetEdge(MinecraftClient client, BlockPos targetPos, LegitRotator rotator, HumanDelay delay) {
+        ClientPlayerEntity p = client.player;
+        if (p == null) return;
+        client.options.sneakKey.setPressed(true);
+        double dx = (targetPos.getX() + 0.5) - p.getX();
+        double dz = (targetPos.getZ() + 0.5) - p.getZ();
+        float yaw = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0);
+        if (!rotator.isRotating() && Math.abs(MathHelper.wrapDegrees(yaw - p.getYaw())) > 10f) {
+            rotator.aimAngles(p, yaw, 45f, delay);
+        }
+        client.options.forwardKey.setPressed(true);
     }
 
     public static boolean keepSafeWalk(MinecraftClient c) {
@@ -129,4 +143,4 @@ public final class AtbMovement {
         }
         return false;
     }
-             }
+}
