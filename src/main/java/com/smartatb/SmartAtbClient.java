@@ -15,8 +15,6 @@ import net.fabricmc.fabric.api.client.rendering.v1.world.WorldRenderEvents;
 import net.fabricmc.fabric.api.event.player.UseBlockCallback;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.gui.DrawContext;
-import net.minecraft.client.gui.screen.Screen;
-import net.minecraft.client.gui.widget.ButtonWidget;
 import net.minecraft.client.option.KeyBinding;
 import net.minecraft.item.Items;
 import net.minecraft.text.Text;
@@ -95,7 +93,7 @@ public final class SmartAtbClient implements ClientModInitializer {
 
   private void onEndTick(MinecraftClient client) {
     while (openMenuKey.wasPressed()) {
-      client.setScreen(new ConfigScreen(engine));
+      client.setScreen(new AtbSettingsScreen(engine));
     }
 
     while (toggleBuildKey.wasPressed()) {
@@ -205,6 +203,7 @@ public final class SmartAtbClient implements ClientModInitializer {
           engine.getPlanner().load(loadedModel.getName(), loadedModel.toWorldBlocks(), engine.getCoop());
           chat(client, "§aDa tai " + loadedModel.getName() + " (" + loadedModel.getTotalBlockCount() + " blocks). Bam F10 de xay.");
         } catch (Exception e) {
+          AtbDiagnostics.error("LOAD_FILE", "Loi doc file: " + e.getMessage(), null);
           chat(client, "§cLoi tai file: " + e.getMessage());
         }
       }
@@ -255,9 +254,10 @@ public final class SmartAtbClient implements ClientModInitializer {
     MinecraftClient client = MinecraftClient.getInstance();
     if (client.player == null || client.world == null || client.options.hudHidden) return;
 
-    int x = 10, y = 10, w = 240, h = 68;
-    ctx.fill(x, y, x + w, y + h, 0xAA141821);
-    ctx.fill(x, y, x + w, y + 2, engine.isRunning() ? 0xFF00D8FF : 0xFF6B7280);
+    int unread = AtbDiagnostics.getUnreadCount();
+    int x = 10, y = 10, w = 244, h = unread > 0 ? 84 : 70;
+    ctx.fill(x, y, x + w, y + h, 0xCC0F172A);
+    ctx.fillGradient(x, y, x + w, y + 2, engine.isRunning() ? 0xFF00D8FF : 0xFF64748B, engine.isRunning() ? 0xFF6366F1 : 0xFF475569);
 
     String title = "SmartATB [" + (engine.isRunning() ? "ON" : "OFF") + "] " + engine.getPlanner().getLoadedName();
     ctx.drawText(client.textRenderer, title, x + 7, y + 6, 0xFFFFFFFF, true);
@@ -265,96 +265,23 @@ public final class SmartAtbClient implements ClientModInitializer {
     double pct = engine.getPlanner().getProgressPercent(client.world);
     String layer = String.format(Locale.US, "Tang Y: %d/%d | %.1f%%",
       engine.getPlanner().getCurrentY(), engine.getPlanner().getMaxY(), pct);
-    ctx.drawText(client.textRenderer, layer, x + 7, y + 19, 0xFFE5E7EB, true);
+    ctx.drawText(client.textRenderer, layer, x + 7, y + 19, 0xFFE2E8F0, true);
 
     int buckets = InvHelper.countItem(client.player.getInventory(), Items.BUCKET);
     int beef = InvHelper.countItem(client.player.getInventory(), Items.COOKED_BEEF);
     String info = "Xo: " + buckets + "/" + Config.get().emptyBucketSellThreshold
       + " | Bo: " + beef + " | EP: " + (Config.get().easyPlaceEnabled ? "ON" : "OFF");
-    ctx.drawText(client.textRenderer, info, x + 7, y + 32, 0xFF93C5FD, true);
+    ctx.drawText(client.textRenderer, info, x + 7, y + 32, 0xFF7DD3FC, true);
     ctx.drawText(client.textRenderer, "TT: " + engine.getStatus(), x + 7, y + 46, 0xFFFDE68A, true);
 
-    int bx = x + 7, by = y + 59, bw = w - 14;
-    ctx.fill(bx, by, bx + bw, by + 4, 0xFF374151);
+    int bx = x + 7, by = y + 60, bw = w - 14;
+    ctx.fill(bx, by, bx + bw, by + 4, 0xFF1E293B);
     int fw = (int) Math.round(bw * Math.max(0.0, Math.min(100.0, pct)) / 100.0);
     ctx.fill(bx, by, bx + fw, by + 4, 0xFF00D8FF);
-  }
 
-  private static final class ConfigScreen extends Screen {
-    private final BuildEngine engine;
-
-    ConfigScreen(BuildEngine engine) {
-      super(Text.literal("SmartATB 1.21.11 Settings"));
-      this.engine = engine;
-    }
-
-    @Override
-    protected void init() {
-      Config cfg = Config.get();
-      int cx = this.width / 2, y = 26, bw = 240, bh = 18, gap = 21;
-
-      addBtn(cx, y, bw, bh, "AutoBuild (F10): " + onOff(engine.isRunning()), b -> {
-        engine.setRunning(!engine.isRunning(), MinecraftClient.getInstance());
-        b.setMessage(Text.literal("AutoBuild (F10): " + onOff(engine.isRunning())));
-      }); y += gap;
-
-      addBtn(cx, y, bw, bh, "Leo len tren tang moi: " + onOff(cfg.cornerStepUpPerLayer), b -> {
-        cfg.cornerStepUpPerLayer = !cfg.cornerStepUpPerLayer;
-        b.setMessage(Text.literal("Leo len tren tang moi: " + onOff(cfg.cornerStepUpPerLayer)));
-      }); y += gap;
-
-      addBtn(cx, y, bw, bh, "Tia xanh lam chi block dat: " + onOff(cfg.showCyanBeam), b -> {
-        cfg.showCyanBeam = !cfg.showCyanBeam;
-        b.setMessage(Text.literal("Tia xanh lam chi block dat: " + onOff(cfg.showCyanBeam)));
-      }); y += gap;
-
-      addBtn(cx, y, bw, bh, "Ngoi Sneak khi dat: " + onOff(cfg.sneakBeforePlace), b -> {
-        cfg.sneakBeforePlace = !cfg.sneakBeforePlace;
-        b.setMessage(Text.literal("Ngoi Sneak khi dat: " + onOff(cfg.sneakBeforePlace)));
-      }); y += gap;
-
-      addBtn(cx, y, bw, bh, "EasyPlace (Chuot phai / F9): " + onOff(cfg.easyPlaceEnabled), b -> {
-        cfg.easyPlaceEnabled = !cfg.easyPlaceEnabled;
-        b.setMessage(Text.literal("EasyPlace (Chuot phai / F9): " + onOff(cfg.easyPlaceEnabled)));
-      }); y += gap;
-
-      addBtn(cx, y, bw, bh, "Auto /order ca tang Y: " + onOff(cfg.autoOrderRestockEnabled), b -> {
-        cfg.autoOrderRestockEnabled = !cfg.autoOrderRestockEnabled;
-        b.setMessage(Text.literal("Auto /order ca tang Y: " + onOff(cfg.autoOrderRestockEnabled)));
-      }); y += gap;
-
-      addBtn(cx, y, bw, bh, "Auto /sell 8 xo rong: " + onOff(cfg.autoSellBucketsEnabled), b -> {
-        cfg.autoSellBucketsEnabled = !cfg.autoSellBucketsEnabled;
-        b.setMessage(Text.literal("Auto /sell 8 xo rong: " + onOff(cfg.autoSellBucketsEnabled)));
-      }); y += gap;
-
-      addBtn(cx, y, bw, bh, "AutoEat Thit Bo (<=3 dui): " + onOff(cfg.autoEatEnabled), b -> {
-        cfg.autoEatEnabled = !cfg.autoEatEnabled;
-        b.setMessage(Text.literal("AutoEat Thit Bo (<=3 dui): " + onOff(cfg.autoEatEnabled)));
-      }); y += gap;
-
-      addBtn(cx, y, bw, bh, "Co-op (" + cfg.coopTotalWorkers + " acc): " + onOff(cfg.coopEnabled), b -> {
-        cfg.coopEnabled = !cfg.coopEnabled;
-        if (cfg.coopEnabled) engine.getCoop().startNetwork();
-        else engine.getCoop().stopNetwork();
-        b.setMessage(Text.literal("Co-op (" + cfg.coopTotalWorkers + " acc): " + onOff(cfg.coopEnabled)));
-      }); y += gap + 4;
-
-      this.addDrawableChild(ButtonWidget.builder(Text.literal("Dong"), b -> this.close())
-        .dimensions(cx - 60, y, 120, bh).build());
-    }
-
-    private void addBtn(int cx, int y, int bw, int bh, String label, ButtonWidget.PressAction action) {
-      this.addDrawableChild(ButtonWidget.builder(Text.literal(label), action)
-        .dimensions(cx - bw / 2, y, bw, bh).build());
-    }
-
-    private String onOff(boolean v) { return v ? "ON" : "OFF"; }
-
-    @Override
-    public void render(DrawContext context, int mouseX, int mouseY, float delta) {
-      super.render(context, mouseX, mouseY, delta);
-      context.drawCenteredTextWithShadow(this.textRenderer, this.title, this.width / 2, 10, 0xFFFFFFFF);
+    if (unread > 0) {
+      ctx.fill(x + 7, y + 68, x + w - 7, y + 80, 0xCC7F1D1D);
+      ctx.drawText(client.textRenderer, "! Co " + unread + " canh bao/loi -> Bam F8 xem", x + 11, y + 70, 0xFFFCA5A5, true);
     }
   }
 }
