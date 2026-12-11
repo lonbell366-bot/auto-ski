@@ -40,8 +40,8 @@ public final class AtbWorld {
     private LayerPlanner.Task task;
     private AtbEasyPlace.PlacementPlan plan;
     private List<BlockPos> path = List.of();
-    private int pathIdx = 0, aimRetryCount = 0, repathCount = 0;
-    private long verifyStartMs = 0L, lastMoveCheckMs = 0L, climbStartMs = 0L, rotSettledAtMs = 0L;
+    private int pathIdx = 0, aimRetryCount = 0, repathCount = 0, rotSettleTicks = 0;
+    private long verifyStartMs = 0L, lastMoveCheckMs = 0L, climbStartMs = 0L;
     private double lastMoveX = 0, lastMoveZ = 0;
     private String status = "Paused (Bam F10 de xay)";
 
@@ -139,7 +139,7 @@ public final class AtbWorld {
       }
 
       climbAfterPlace = false;
-      Optional<LayerPlanner.Task> next = planner.selectNext(client.world, player.getBlockPos(), player.getInventory(), coop);
+      Optional<LayerPlanner.Task> next = planner.selectNext(client, player, coop, easyPlace);
       if (next.isEmpty()) {
         AtbMovement.stopMove(client, true);
         if (Config.get().autoOrderRestockEnabled) {
@@ -152,7 +152,7 @@ public final class AtbWorld {
         return;
       }
       LayerPlanner.Task t = next.get();
-      if (AtbMovement.entityBlocking(client, t.pos())) { planner.defer(t.pos(), 2000L); return; }
+      if (AtbMovement.entityBlocking(client, t.pos())) { planner.defer(t.pos(), 1800L); return; }
       if (coop.isEnabled() && !coop.claimBlock(t.pos())) return;
       startWorkingOnTask(client, player, t, now);
     }
@@ -171,14 +171,14 @@ public final class AtbWorld {
       }
       if (climbTargetPos == null || now - climbStartMs > 4500L) {
         AtbMovement.releaseMoveKeys(client);
-        if (climbTargetPos != null) planner.defer(climbTargetPos, 3000L);
+        if (climbTargetPos != null) planner.defer(climbTargetPos, 2500L);
         climbTargetPos = null; state = State.SELECT; return;
       }
       double distXZ = Math.hypot(player.getX() - (climbTargetPos.getX() + 0.5), player.getZ() - (climbTargetPos.getZ() + 0.5));
       if (distXZ > 1.75 && pathIdx < path.size()) {
         AtbMovement.followPathNode(client, path, pathIdx, rotator, delay);
         BlockPos node = path.get(pathIdx);
-        if (Math.hypot(player.getX() - (node.getX() + 0.5), player.getZ() - (node.getZ() + 0.5)) < 0.52) pathIdx++;
+        if (Math.hypot(player.getX() - (node.getX() + 0.5), player.getZ() - (node.getZ() + 0.5)) < 0.55) pathIdx++;
         return;
       }
       AtbMovement.climbOntoBlock(client, climbTargetPos, rotator, delay);
@@ -196,20 +196,13 @@ public final class AtbWorld {
         return;
       }
 
-      if (pathIdx + 1 < path.size()) {
-        BlockPos c = path.get(pathIdx), n = path.get(pathIdx + 1);
-        double dCur = Math.hypot(player.getX() - (c.getX() + 0.5), player.getZ() - (c.getZ() + 0.5));
-        double dNxt = Math.hypot(player.getX() - (n.getX() + 0.5), player.getZ() - (n.getZ() + 0.5));
-        if (dNxt < dCur) pathIdx++;
-      }
-
       if (now - lastMoveCheckMs > 1800L) {
         double moved = Math.hypot(player.getX() - lastMoveX, player.getZ() - lastMoveZ);
         lastMoveCheckMs = now; lastMoveX = player.getX(); lastMoveZ = player.getZ();
-        if (moved < 0.20) {
+        if (moved < 0.22) {
           if (repathCount < 1) {
             repathCount++;
-            path = pathfinder.findPathToPlace(client.world, player.getBlockPos(), task.pos(), task.expected(), planner.getCurrentY(), coop);
+            path = pathfinder.findPathToPlace(client.world, player.getBlockPos(), task.pos(), planner.getCurrentY(), coop);
             pathIdx = skipCurrentPosIndex(path, player.getBlockPos());
             if (!path.isEmpty() && pathIdx < path.size()) return;
           }
@@ -219,7 +212,7 @@ public final class AtbWorld {
 
       AtbMovement.followPathNode(client, path, pathIdx, rotator, delay);
       BlockPos node = path.get(pathIdx);
-      if (Math.hypot(player.getX() - (node.getX() + 0.5), player.getZ() - (node.getZ() + 0.5)) < 0.45
+      if (Math.hypot(player.getX() - (node.getX() + 0.5), player.getZ() - (node.getZ() + 0.5)) < 0.55
         && Math.abs(player.getY() - node.getY()) <= 1.0) pathIdx++;
     }
 
@@ -244,11 +237,11 @@ public final class AtbWorld {
       }
       Optional<AtbEasyPlace.PlacementPlan> solved = easyPlace.solveVisiblePlacement(client.world, player, task.pos(), task.expected(), Config.get().maxPlaceReach);
       if (solved.isEmpty()) { resetTaskWithFail(task.pos()); return; }
-      plan = solved.get(); rotSettledAtMs = 0L;
+      plan = solved.get(); rotSettleTicks = 0;
 
       if (plan.requiredLookDir() != null) {
         if (AtbEasyPlace.doAnglesMatchDirection(player.getYaw(), player.getPitch(), plan.requiredLookDir(), plan.lookNeedsFull3D())) {
-          rotSettledAtMs = System.currentTimeMillis(); state = State.ACTING; return;
+          rotSettleTicks = 2; state = State.ACTING; return;
         }
         if (!delay.canAct(HumanDelay.ActionType.ROTATE_RETARGET)) return;
         float[] ang = AtbEasyPlace.computeTargetAngles(plan.requiredLookDir(), plan.lookNeedsFull3D(), player.getYaw());
@@ -266,12 +259,11 @@ public final class AtbWorld {
       BlockHitResult hit;
       if (plan.requiredLookDir() != null) {
         if (!AtbEasyPlace.doAnglesMatchDirection(player.getYaw(), player.getPitch(), plan.requiredLookDir(), plan.lookNeedsFull3D())) {
-          rotSettledAtMs = 0L;
+          rotSettleTicks = 0;
           float[] ang = AtbEasyPlace.computeTargetAngles(plan.requiredLookDir(), plan.lookNeedsFull3D(), player.getYaw());
           rotator.aimAngles(player, ang[0], ang[1], delay); return;
         }
-        if (rotSettledAtMs == 0L) { rotSettledAtMs = now + 75L; return; }
-        if (now < rotSettledAtMs) return;
+        if (++rotSettleTicks < 2) return;
         hit = new BlockHitResult(plan.hitPoint(), plan.supportFace(), plan.supportPos(), false);
       } else {
         hit = rotator.verifyLegitRaycast(client, plan.supportPos(), plan.supportFace(), Config.get().maxPlaceReach);
@@ -297,13 +289,13 @@ public final class AtbWorld {
     }
 
     private void startWorkingOnTask(MinecraftClient client, ClientPlayerEntity player, LayerPlanner.Task t, long now) {
-      task = t; plan = null; aimRetryCount = 0; repathCount = 0; rotSettledAtMs = 0L;
+      task = t; plan = null; aimRetryCount = 0; repathCount = 0; rotSettleTicks = 0;
       status = "Y=" + planner.getCurrentY() + " | " + t.expected().getBlock().getName().getString();
       if (AtbMovement.canActFromCurrentPos(client, player, t, easyPlace)) {
         AtbMovement.releaseMoveKeys(client); beginAiming(client); return;
       }
       if (!AtbMovement.keepSafeWalk(client)) client.options.sneakKey.setPressed(false);
-      path = pathfinder.findPathToPlace(client.world, player.getBlockPos(), t.pos(), t.expected(), planner.getCurrentY(), coop);
+      path = pathfinder.findPathToPlace(client.world, player.getBlockPos(), t.pos(), planner.getCurrentY(), coop);
       pathIdx = skipCurrentPosIndex(path, player.getBlockPos());
       lastMoveCheckMs = now; lastMoveX = player.getX(); lastMoveZ = player.getZ();
       if (path.isEmpty() || pathIdx >= path.size()) resetTaskWithFail(t.pos());
