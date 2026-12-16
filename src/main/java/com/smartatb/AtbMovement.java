@@ -30,10 +30,13 @@ public final class AtbMovement {
   public static boolean canPlaceCloseAndLegit(
     MinecraftClient client, ClientPlayerEntity player, LayerPlanner.Task t, AtbEasyPlace easyPlace
   ) {
-    if (player.getBoundingBox().intersects(new Box(t.pos()))) return false;
+    if (!LayerPlanner.needsWaterBucketAction(client.world.getBlockState(t.pos()), t.expected())
+      && player.getBoundingBox().intersects(new Box(t.pos()))) {
+      return false;
+    }
     boolean hasDir = AtbEasyPlace.getRequiredPlayerLookDir(t.expected()) != null;
     double allowedReach = hasDir
-      ? Math.max(3.6, Config.get().maxPlaceReach)
+      ? Math.max(3.8, Config.get().maxPlaceReach)
       : Math.max(3.2, Config.get().closePlaceReach);
 
     if (player.getEyePos().squaredDistanceTo(Vec3d.ofCenter(t.pos())) > allowedReach * allowedReach) {
@@ -80,8 +83,8 @@ public final class AtbMovement {
     boolean goingDown = node.getY() < playerY;
     boolean onIce = isStandingOnIce(client, p);
 
-    boolean nearDangerousDrop = !goingUp && !goingDown && isMovingTowardDrop(client, p, dx / dist, dz / dist);
-    boolean shouldSneak = nearDangerousDrop || (onIce && !goingDown && dist < 1.25);
+    boolean nearLedge = !goingUp && !goingDown && isMovingTowardAnyLedge(client, p, dx / dist, dz / dist);
+    boolean shouldSneak = nearLedge || (onIce && !goingDown && dist < 1.35);
 
     if (Config.get().safeWalk || onIce) {
       client.options.sneakKey.setPressed(shouldSneak);
@@ -108,9 +111,7 @@ public final class AtbMovement {
     float yaw = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0);
     float yawDiff = Math.abs(MathHelper.wrapDegrees(yaw - p.getYaw()));
 
-    if (!rotator.isRotating() && yawDiff > 8f) {
-      rotator.aimAngles(p, yaw, 20f, delay);
-    }
+    if (!rotator.isRotating() && yawDiff > 8f) rotator.aimAngles(p, yaw, 20f, delay);
     client.options.forwardKey.setPressed(yawDiff < 36f);
 
     if (yawDiff < 36f && dist <= 1.65 && p.isOnGround() && delay.canAct(HumanDelay.ActionType.JUMP_ACTION)) {
@@ -125,19 +126,20 @@ public final class AtbMovement {
     return s.isOf(Blocks.ICE) || s.isOf(Blocks.PACKED_ICE) || s.isOf(Blocks.BLUE_ICE);
   }
 
-  private static boolean isMovingTowardDrop(MinecraftClient c, ClientPlayerEntity p, double dirX, double dirZ) {
+  private static boolean isMovingTowardAnyLedge(MinecraftClient c, ClientPlayerEntity p, double dirX, double dirZ) {
     if (c.world == null) return false;
-    double ax = p.getX() + dirX * 0.34;
-    double az = p.getZ() + dirZ * 0.34;
     double y1 = p.getY() - 0.25;
-    double y2 = p.getY() - 1.25;
-    return isAirFloor(c, ax, y1, az) && isAirFloor(c, ax, y2, az);
+    if (isAirFloor(c, p.getX(), y1, p.getZ())) return true;
+    double rx = -dirZ, rz = dirX;
+    double ax = p.getX() + dirX * 0.34, az = p.getZ() + dirZ * 0.34;
+    return isAirFloor(c, ax, y1, az)
+      || isAirFloor(c, ax + rx * 0.26, y1, az + rz * 0.26)
+      || isAirFloor(c, ax - rx * 0.26, y1, az - rz * 0.26);
   }
 
   public static boolean keepSafeWalk(MinecraftClient c) {
     if (!Config.get().safeWalk || c.player == null || c.world == null) return false;
-    double x = c.player.getX(), z = c.player.getZ();
-    return isAirFloor(c, x, c.player.getY() - 0.25, z) && isAirFloor(c, x, c.player.getY() - 1.25, z);
+    return isAirFloor(c, c.player.getX(), c.player.getY() - 0.25, c.player.getZ());
   }
 
   private static boolean isAirFloor(MinecraftClient c, double x, double y, double z) {
@@ -183,11 +185,14 @@ public final class AtbMovement {
       .anyMatch(e -> e.matchesKey(Enchantments.SILK_TOUCH));
   }
 
-  public static void placeHit(MinecraftClient client, ClientPlayerEntity player, BlockHitResult hit, HumanDelay delay) {
+  public static void placeHit(MinecraftClient client, ClientPlayerEntity player, BlockHitResult hit, boolean isFluid, HumanDelay delay) {
     ActionResult res;
     AtbEasyPlace.internalPlacing = true;
     try {
       res = client.interactionManager.interactBlock(player, Hand.MAIN_HAND, hit);
+      if (isFluid && !res.isAccepted()) {
+        res = client.interactionManager.interactItem(client.player, Hand.MAIN_HAND);
+      }
     } finally {
       AtbEasyPlace.internalPlacing = false;
     }
