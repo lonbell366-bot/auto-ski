@@ -25,6 +25,9 @@ import java.util.List;
 
 public final class AtbMovement {
 
+  private static long noSneakUntilMs = 0L;
+  private static long lastJumpPressMs = 0L;
+
   private AtbMovement() {}
 
   public static boolean canPlaceCloseAndLegit(
@@ -36,19 +39,28 @@ public final class AtbMovement {
     }
     boolean hasDir = AtbEasyPlace.getRequiredPlayerLookDir(t.expected()) != null;
     double allowedReach = hasDir
-      ? Math.max(3.8, Config.get().maxPlaceReach)
-      : Math.max(3.2, Config.get().closePlaceReach);
+      ? Math.max(3.9, Config.get().maxPlaceReach)
+      : Math.max(3.4, Config.get().closePlaceReach);
 
     if (player.getEyePos().squaredDistanceTo(Vec3d.ofCenter(t.pos())) > allowedReach * allowedReach) {
       return false;
     }
     if (t.needsBreak()) return true;
-    return easyPlace.solveLegitPlacement(client.world, player, t.pos(), t.expected(), allowedReach, true).isPresent();
+    return easyPlace.solveLegitPlacement(client.world, player, t.pos(), t.expected(), allowedReach, false).isPresent();
   }
 
   public static boolean isPlayerStopped(ClientPlayerEntity player) {
     Vec3d v = player.getVelocity();
-    return Math.hypot(v.x, v.z) < 0.055;
+    return Math.hypot(v.x, v.z) < 0.06;
+  }
+
+  public static int skipCurrentPosIndex(List<BlockPos> p, BlockPos feet) {
+    return (p.size() > 1 && p.get(0).equals(feet)) ? 1 : 0;
+  }
+
+  public static boolean reachedNode(ClientPlayerEntity p, BlockPos node, double xzTol, double yTol) {
+    return Math.hypot(p.getX() - (node.getX() + 0.5), p.getZ() - (node.getZ() + 0.5)) < xzTol
+      && Math.abs(p.getY() - node.getY()) <= yTol;
   }
 
   public static void followPathNode(
@@ -61,39 +73,37 @@ public final class AtbMovement {
     double dx = (node.getX() + 0.5) - p.getX();
     double dz = (node.getZ() + 0.5) - p.getZ();
     double dist = Math.hypot(dx, dz);
-    if (dist < 0.14) {
-      releaseMoveKeys(client);
-      return;
-    }
+    if (dist < 0.14) { releaseMoveKeys(client); return; }
 
     float desiredYaw = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0);
-    float yawDiff = Math.abs(MathHelper.wrapDegrees(desiredYaw - p.getYaw()));
-
-    if (!rotator.isRotating() && yawDiff > 6.5f && delay.canAct(HumanDelay.ActionType.PATH_STEP_TURN)) {
-      rotator.aimAngles(p, desiredYaw, 18.0f, delay);
-      delay.markActed(HumanDelay.ActionType.PATH_STEP_TURN);
-    }
+    float yawDiff = steerYawSmoothGcd(client, p, desiredYaw, 18.0f);
 
     releaseSideKeys(client);
-    boolean walkForward = yawDiff < 32.0f;
+    boolean walkForward = yawDiff < 48.0f;
     client.options.forwardKey.setPressed(walkForward);
 
     int playerY = p.getBlockPos().getY();
     boolean goingUp = node.getY() > playerY;
     boolean goingDown = node.getY() < playerY;
     boolean onIce = isStandingOnIce(client, p);
+    long now = System.currentTimeMillis();
 
-    boolean nearLedge = !goingUp && !goingDown && isMovingTowardAnyLedge(client, p, dx / dist, dz / dist);
-    boolean shouldSneak = nearLedge || (onIce && !goingDown && dist < 1.35);
-
-    if (Config.get().safeWalk || onIce) {
-      client.options.sneakKey.setPressed(shouldSneak);
+    boolean wantJump = (goingUp && walkForward && dist <= 1.32) || (walkForward && p.horizontalCollision && !goingDown);
+    if (wantJump && p.isOnGround() && (now - lastJumpPressMs) > 220L) {
+      client.options.sneakKey.setPressed(false);
+      client.options.jumpKey.setPressed(true);
+      lastJumpPressMs = now;
+      noSneakUntilMs = now + 380L;
+    } else if (!p.isOnGround() || (now - lastJumpPressMs) > 120L) {
+      client.options.jumpKey.setPressed(false);
     }
 
-    if (goingUp && walkForward && dist <= 1.55 && p.isOnGround() && delay.canAct(HumanDelay.ActionType.JUMP_ACTION)) {
+    if (!p.isOnGround() || goingUp || goingDown || now < noSneakUntilMs) {
       client.options.sneakKey.setPressed(false);
-      p.jump();
-      delay.markActed(HumanDelay.ActionType.JUMP_ACTION);
+    } else {
+      boolean nearVoidDrop = Config.get().safeWalk && isMovingTowardDeepDrop(client, p, dx / dist, dz / dist);
+      boolean brakeIce = onIce && dist < 1.15;
+      client.options.sneakKey.setPressed(nearVoidDrop || brakeIce);
     }
   }
 
@@ -102,22 +112,40 @@ public final class AtbMovement {
   ) {
     ClientPlayerEntity p = client.player;
     if (p == null || blockPos == null) return;
+    long now = System.currentTimeMillis();
+
     client.options.sneakKey.setPressed(false);
     releaseSideKeys(client);
 
     double dx = (blockPos.getX() + 0.5) - p.getX();
     double dz = (blockPos.getZ() + 0.5) - p.getZ();
     double dist = Math.hypot(dx, dz);
-    float yaw = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0);
-    float yawDiff = Math.abs(MathHelper.wrapDegrees(yaw - p.getYaw()));
+    float desiredYaw = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0);
+    float yawDiff = steerYawSmoothGcd(client, p, desiredYaw, 20.0f);
 
-    if (!rotator.isRotating() && yawDiff > 8f) rotator.aimAngles(p, yaw, 20f, delay);
-    client.options.forwardKey.setPressed(yawDiff < 36f);
+    boolean walkForward = yawDiff < 52.0f;
+    client.options.forwardKey.setPressed(walkForward);
 
-    if (yawDiff < 36f && dist <= 1.65 && p.isOnGround() && delay.canAct(HumanDelay.ActionType.JUMP_ACTION)) {
-      p.jump();
-      delay.markActed(HumanDelay.ActionType.JUMP_ACTION);
+    if (walkForward && p.isOnGround() && (dist <= 1.38 || p.horizontalCollision) && (now - lastJumpPressMs) > 220L) {
+      client.options.jumpKey.setPressed(true);
+      lastJumpPressMs = now;
+      noSneakUntilMs = now + 420L;
+    } else if (!p.isOnGround() || (now - lastJumpPressMs) > 120L) {
+      client.options.jumpKey.setPressed(false);
     }
+  }
+
+  private static float steerYawSmoothGcd(MinecraftClient client, ClientPlayerEntity p, float desiredYaw, float maxStepDeg) {
+    float diff = MathHelper.wrapDegrees(desiredYaw - p.getYaw());
+    if (Math.abs(diff) > 1.2f) {
+      double sens = client.options.getMouseSensitivity().getValue();
+      double f = sens * 0.6 + 0.2;
+      double gcd = f * f * f * 1.2;
+      float step = MathHelper.clamp(diff * 0.42f, -maxStepDeg, maxStepDeg);
+      if (Math.abs(step) < gcd) step = (float) (Math.signum(diff) * gcd);
+      p.setYaw(p.getYaw() + (float) (Math.round(step / gcd) * gcd));
+    }
+    return Math.abs(MathHelper.wrapDegrees(desiredYaw - p.getYaw()));
   }
 
   private static boolean isStandingOnIce(MinecraftClient c, ClientPlayerEntity p) {
@@ -126,20 +154,17 @@ public final class AtbMovement {
     return s.isOf(Blocks.ICE) || s.isOf(Blocks.PACKED_ICE) || s.isOf(Blocks.BLUE_ICE);
   }
 
-  private static boolean isMovingTowardAnyLedge(MinecraftClient c, ClientPlayerEntity p, double dirX, double dirZ) {
+  private static boolean isMovingTowardDeepDrop(MinecraftClient c, ClientPlayerEntity p, double dirX, double dirZ) {
     if (c.world == null) return false;
-    double y1 = p.getY() - 0.25;
-    if (isAirFloor(c, p.getX(), y1, p.getZ())) return true;
-    double rx = -dirZ, rz = dirX;
     double ax = p.getX() + dirX * 0.34, az = p.getZ() + dirZ * 0.34;
-    return isAirFloor(c, ax, y1, az)
-      || isAirFloor(c, ax + rx * 0.26, y1, az + rz * 0.26)
-      || isAirFloor(c, ax - rx * 0.26, y1, az - rz * 0.26);
+    return isAirFloor(c, ax, p.getY() - 0.25, az) && isAirFloor(c, ax, p.getY() - 1.25, az);
   }
 
   public static boolean keepSafeWalk(MinecraftClient c) {
-    if (!Config.get().safeWalk || c.player == null || c.world == null) return false;
-    return isAirFloor(c, c.player.getX(), c.player.getY() - 0.25, c.player.getZ());
+    if (!Config.get().safeWalk || c.player == null || c.world == null || !c.player.isOnGround()) return false;
+    if (System.currentTimeMillis() < noSneakUntilMs) return false;
+    double x = c.player.getX(), z = c.player.getZ();
+    return isAirFloor(c, x, c.player.getY() - 0.25, z) && isAirFloor(c, x, c.player.getY() - 1.25, z);
   }
 
   private static boolean isAirFloor(MinecraftClient c, double x, double y, double z) {
@@ -157,6 +182,7 @@ public final class AtbMovement {
   public static void releaseMoveKeys(MinecraftClient c) {
     if (c == null || c.options == null) return;
     c.options.forwardKey.setPressed(false);
+    c.options.jumpKey.setPressed(false);
     releaseSideKeys(c);
   }
 
@@ -169,9 +195,7 @@ public final class AtbMovement {
 
   public static boolean entityBlocking(MinecraftClient c, BlockPos pos) {
     Box box = new Box(pos);
-    for (Entity e : c.world.getOtherEntities(null, box)) {
-      if (e.isAlive() && !e.isSpectator()) return true;
-    }
+    for (Entity e : c.world.getOtherEntities(null, box)) if (e.isAlive() && !e.isSpectator()) return true;
     return false;
   }
 
@@ -181,8 +205,16 @@ public final class AtbMovement {
   }
 
   public static boolean hasSilkTouch(ItemStack stack) {
-    return stack.getEnchantments().getEnchantments().stream()
-      .anyMatch(e -> e.matchesKey(Enchantments.SILK_TOUCH));
+    return stack.getEnchantments().getEnchantments().stream().anyMatch(e -> e.matchesKey(Enchantments.SILK_TOUCH));
+  }
+
+  public static void aimForPlan(ClientPlayerEntity player, AtbEasyPlace.PlacementPlan plan, LegitRotator rotator, HumanDelay delay) {
+    if (plan.requiredLookDir() != null && !plan.naturalAnglesMatch()) {
+      float[] ang = AtbEasyPlace.computeEasyPlaceAngles(plan.requiredLookDir(), plan.lookNeedsFull3D(), player.getYaw());
+      rotator.aimAngles(player, ang[0], ang[1], delay);
+    } else {
+      rotator.aimAt(player, plan.hitPoint(), delay);
+    }
   }
 
   public static void placeHit(MinecraftClient client, ClientPlayerEntity player, BlockHitResult hit, boolean isFluid, HumanDelay delay) {
@@ -190,9 +222,7 @@ public final class AtbMovement {
     AtbEasyPlace.internalPlacing = true;
     try {
       res = client.interactionManager.interactBlock(player, Hand.MAIN_HAND, hit);
-      if (isFluid && !res.isAccepted()) {
-        res = client.interactionManager.interactItem(client.player, Hand.MAIN_HAND);
-      }
+      if (isFluid && !res.isAccepted()) res = client.interactionManager.interactItem(client.player, Hand.MAIN_HAND);
     } finally {
       AtbEasyPlace.internalPlacing = false;
     }
