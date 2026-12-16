@@ -324,5 +324,5 @@ public final class AtbWorld {
     public LegitRotator getRotator() { return rotator; }
     public CoopSync getCoop() { return coop; }
     public String getStatus() { return status; }
-            }
+  }
 }
