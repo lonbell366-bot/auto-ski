@@ -5,7 +5,6 @@ import net.minecraft.block.BlockState;
 import net.minecraft.block.Blocks;
 import net.minecraft.client.world.ClientWorld;
 import net.minecraft.util.math.BlockPos;
-import net.minecraft.util.math.Direction;
 
 import java.util.*;
 
@@ -16,8 +15,6 @@ public final class AtbPathfinder {
   public List<BlockPos> findPathToPlace(
     ClientWorld world, BlockPos start, BlockPos target, BlockState expectedState, int buildLayerY, CoopSync coop
   ) {
-    Direction reqLook = expectedState != null ? AtbEasyPlace.getRequiredPlayerLookDir(expectedState) : null;
-    boolean full3D = expectedState != null && AtbEasyPlace.needsFull3DLook(expectedState);
     int minAllowedY = Math.min(start.getY(), buildLayerY) - 2;
 
     PriorityQueue<Node> open = new PriorityQueue<>(Comparator.comparingDouble(Node::f));
@@ -26,37 +23,28 @@ public final class AtbPathfinder {
     open.add(startNode);
     bestG.put(start, 0.0);
 
-    Node bestInReach = null;
-    double bestInReachScore = Double.MAX_VALUE;
     Node closestOverall = startNode;
-    double closestOverallD2 = start.getSquaredDistance(target);
+    double closestD2 = start.getSquaredDistance(target);
 
     int steps = 0;
-    while (!open.isEmpty() && steps++ < 2600) {
+    while (!open.isEmpty() && steps++ < 2200) {
       Node cur = open.poll();
       double d2 = cur.pos.getSquaredDistance(target);
 
       if (!cur.pos.equals(target) && !cur.pos.up().equals(target)) {
-        if (cur != startNode && d2 < closestOverallD2) {
-          closestOverallD2 = d2;
+        if (cur != startNode && d2 < closestD2) {
+          closestD2 = d2;
           closestOverall = cur;
         }
-        if (cur != startNode && isIdealStandPos(cur.pos, target, reqLook, full3D)) {
+        if (cur != startNode && d2 >= 1.2 && d2 <= 8.5 && Math.abs(cur.pos.getY() - target.getY()) <= 2) {
           return smoothPath(world, rebuild(cur));
-        }
-        if (cur != startNode && d2 >= 1.0 && d2 <= 13.0) {
-          double sc = Math.sqrt(d2) + standDirPenalty(cur.pos, target, reqLook, full3D);
-          if (sc < bestInReachScore) {
-            bestInReachScore = sc;
-            bestInReach = cur;
-          }
         }
       }
 
       for (BlockPos nxt : neighbors(world, cur.pos, minAllowedY)) {
         if (nxt.equals(target) || nxt.up().equals(target)) continue;
         double cost = Math.sqrt(cur.pos.getSquaredDistance(nxt));
-        if (nxt.getY() < buildLayerY + 1) cost += 1.6;
+        if (nxt.getY() < buildLayerY + 1) cost += 1.4;
         if (isSlipperyIce(world, nxt.down())) cost += 1.2;
         if (coop != null && coop.isEnabled()) cost += coop.getAvoidancePenalty(nxt);
 
@@ -67,37 +55,7 @@ public final class AtbPathfinder {
         }
       }
     }
-
-    if (bestInReach != null) return smoothPath(world, rebuild(bestInReach));
-    if (closestOverall != startNode) return smoothPath(world, rebuild(closestOverall));
-    return List.of();
-  }
-
-  private boolean isIdealStandPos(BlockPos stand, BlockPos target, Direction reqLook, boolean full3D) {
-    double dx = target.getX() - stand.getX();
-    double dy = (target.getY() + 0.5) - (stand.getY() + 1.27);
-    double dz = target.getZ() - stand.getZ();
-    double horiz = Math.hypot(dx, dz);
-
-    if (reqLook == null) {
-      return horiz >= 1.0 && horiz <= 2.65 && Math.abs(target.getY() - stand.getY()) <= 2;
-    }
-
-    if (horiz < 1.0 || horiz > 3.4) return false;
-    float yaw = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0);
-    float pitch = (float) (-Math.toDegrees(Math.atan2(dy, horiz)));
-    return AtbEasyPlace.doNaturalAnglesMatch(yaw, pitch, reqLook, full3D);
-  }
-
-  private double standDirPenalty(BlockPos stand, BlockPos target, Direction reqLook, boolean full3D) {
-    if (reqLook == null) return 0.0;
-    double dx = target.getX() - stand.getX();
-    double dy = (target.getY() + 0.5) - (stand.getY() + 1.27);
-    double dz = target.getZ() - stand.getZ();
-    double horiz = Math.hypot(dx, dz);
-    float yaw = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0);
-    float pitch = (float) (-Math.toDegrees(Math.atan2(dy, Math.max(0.1, horiz))));
-    return AtbEasyPlace.doNaturalAnglesMatch(yaw, pitch, reqLook, full3D) ? 0.0 : 9.0;
+    return closestOverall != startNode ? smoothPath(world, rebuild(closestOverall)) : List.of();
   }
 
   public List<BlockPos> findPathAdjacent(ClientWorld world, BlockPos start, BlockPos blockToClimb, CoopSync coop) {
@@ -112,7 +70,7 @@ public final class AtbPathfinder {
     double closestD2 = start.getSquaredDistance(blockToClimb);
 
     int steps = 0;
-    while (!open.isEmpty() && steps++ < 1600) {
+    while (!open.isEmpty() && steps++ < 1500) {
       Node cur = open.poll();
       double d2 = cur.pos.getSquaredDistance(blockToClimb);
       if (d2 < closestD2) { closestD2 = d2; closest = cur; }
