@@ -325,3 +325,4 @@ public final class AtbWorld {
     public CoopSync getCoop() { return coop; }
     public String getStatus() { return status; }
             }
+}
