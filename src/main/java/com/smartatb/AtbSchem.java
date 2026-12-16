@@ -33,10 +33,8 @@ public final class AtbSchem {
     private BlockPos origin = BlockPos.ORIGIN;
 
     public SchematicModel(String name, Map<BlockPos, BlockState> relativeBlocks) {
-      this.name = name;
-      this.relativeBlocks = new HashMap<>(relativeBlocks);
+      this.name = name; this.relativeBlocks = new HashMap<>(relativeBlocks);
     }
-
     public String getName() { return name; }
     public void setOrigin(BlockPos origin) { this.origin = origin; }
     public int getTotalBlockCount() { return relativeBlocks.size(); }
@@ -70,17 +68,14 @@ public final class AtbSchem {
         int sx = size.getInt("x", 0), sy = size.getInt("y", 0), sz = size.getInt("z", 0);
         int ax = Math.abs(sx), ay = Math.abs(sy), az = Math.abs(sz);
         if (ax == 0 || ay == 0 || az == 0) continue;
-
         int minX = sx < 0 ? ox + sx + 1 : ox, minY = sy < 0 ? oy + sy + 1 : oy, minZ = sz < 0 ? oz + sz + 1 : oz;
         NbtList pList = reg.getListOrEmpty("BlockStatePalette");
         List<BlockState> pal = new ArrayList<>(pList.size());
         for (int i = 0; i < pList.size(); i++) pal.add(parseStateNbt(pList.getCompoundOrEmpty(i)));
         if (pal.isEmpty()) continue;
-
         long[] data = reg.getLongArray("BlockStates").orElse(new long[0]);
         int bits = Math.max(2, 32 - Integer.numberOfLeadingZeros(Math.max(1, pal.size() - 1)));
         long mask = (1L << bits) - 1L, total = (long) ax * ay * az;
-
         for (long idx = 0; idx < total; idx++) {
           long bitIdx = idx * bits;
           int sl = (int) (bitIdx >>> 6), sb = (int) (bitIdx & 63L);
@@ -90,8 +85,7 @@ public final class AtbSchem {
           int pid = (int) val;
           if (pid < 0 || pid >= pal.size()) continue;
           BlockState st = pal.get(pid);
-          if (st.isAir()) continue;
-          blocks.put(new BlockPos(minX + (int) (idx % ax), minY + (int) (idx / ((long) ax * az)), minZ + (int) ((idx / ax) % az)), st);
+          if (!st.isAir()) blocks.put(new BlockPos(minX + (int) (idx % ax), minY + (int) (idx / ((long) ax * az)), minZ + (int) ((idx / ax) % az)), st);
         }
       }
       return new SchematicModel(name, blocks);
@@ -111,10 +105,7 @@ public final class AtbSchem {
         int val = 0, shift = 0;
         while (i < data.length) { byte b = data[i++]; val |= (b & 0x7F) << shift; if ((b & 0x80) == 0) break; shift += 7; }
         BlockState st = map.getOrDefault(val, Blocks.AIR.getDefaultState());
-        if (!st.isAir() && w > 0 && l > 0) {
-          int y = index / (w * l), rem = index % (w * l);
-          blocks.put(new BlockPos(rem % w, y, rem / w), st);
-        }
+        if (!st.isAir() && w > 0 && l > 0) { int y = index / (w * l), rem = index % (w * l); blocks.put(new BlockPos(rem % w, y, rem / w), st); }
         index++;
       }
       return new SchematicModel(name, blocks);
@@ -131,9 +122,8 @@ public final class AtbSchem {
         int idx = e.getInt("state", -1);
         if (idx < 0 || idx >= pal.size()) continue;
         BlockState st = pal.get(idx);
-        if (st.isAir()) continue;
         NbtList p = e.getListOrEmpty("pos");
-        if (p.size() >= 3) blocks.put(new BlockPos(p.getInt(0, 0), p.getInt(1, 0), p.getInt(2, 0)), st);
+        if (!st.isAir() && p.size() >= 3) blocks.put(new BlockPos(p.getInt(0, 0), p.getInt(1, 0), p.getInt(2, 0)), st);
       }
       return new SchematicModel(name, blocks);
     }
@@ -143,10 +133,7 @@ public final class AtbSchem {
       Block b = id != null ? Registries.BLOCK.get(id) : Blocks.AIR;
       BlockState s = b.getDefaultState();
       NbtCompound props = tag.getCompoundOrEmpty("Properties");
-      for (String k : props.getKeys()) {
-        Property<?> p = b.getStateManager().getProperty(k);
-        if (p != null) s = applyProp(s, p, props.getString(k, ""));
-      }
+      for (String k : props.getKeys()) { Property<?> p = b.getStateManager().getProperty(k); if (p != null) s = applyProp(s, p, props.getString(k, "")); }
       return s;
     }
 
@@ -158,9 +145,7 @@ public final class AtbSchem {
       if (br >= 0 && raw.endsWith("]")) {
         for (String pair : raw.substring(br + 1, raw.length() - 1).split(",")) {
           String[] kv = pair.split("=", 2);
-          if (kv.length != 2) continue;
-          Property<?> p = b.getStateManager().getProperty(kv[0].trim());
-          if (p != null) s = applyProp(s, p, kv[1].trim());
+          if (kv.length == 2) { Property<?> p = b.getStateManager().getProperty(kv[0].trim()); if (p != null) s = applyProp(s, p, kv[1].trim()); }
         }
       }
       return s;
@@ -182,11 +167,10 @@ public final class AtbSchem {
     private final Map<BlockPos, Long> deferred = new HashMap<>();
     private int currentY = 0, maxY = 0;
     private String loadedName = "Chua load";
-    private BlockPos lastPlacedPos = null;
 
     public void load(String name, Map<BlockPos, BlockState> blocks, CoopSync coop) {
       layers.clear(); map.clear(); failCounts.clear(); deferred.clear();
-      map.putAll(blocks); loadedName = name; lastPlacedPos = null;
+      map.putAll(blocks); loadedName = name;
       int minZ = Integer.MAX_VALUE, maxZ = Integer.MIN_VALUE;
       for (BlockPos p : blocks.keySet()) {
         layers.computeIfAbsent(p.getY(), k -> new ArrayList<>()).add(p);
@@ -199,17 +183,31 @@ public final class AtbSchem {
       }
     }
 
-    public void setLastPlacedPos(BlockPos pos) { this.lastPlacedPos = pos; }
     public boolean isLoaded() { return !map.isEmpty(); }
     public String getLoadedName() { return loadedName; }
-    public Optional<Entry> getAt(BlockPos pos) {
-      BlockState s = map.get(pos);
-      return s != null ? Optional.of(new Entry(pos, s)) : Optional.empty();
+    public Optional<Entry> getAt(BlockPos pos) { BlockState s = map.get(pos); return s != null ? Optional.of(new Entry(pos, s)) : Optional.empty(); }
+
+    public static Item getRequiredItem(BlockState expected, BlockState actual) {
+      if (expected.isOf(Blocks.WATER)) return isStillFluid(expected) ? Items.WATER_BUCKET : Items.AIR;
+      if (expected.isOf(Blocks.LAVA)) return isStillFluid(expected) ? Items.LAVA_BUCKET : Items.AIR;
+      if (needsWaterBucketAction(actual, expected)) return Items.WATER_BUCKET;
+      return expected.getBlock().asItem();
+    }
+
+    public static boolean isStillFluid(BlockState s) {
+      if (s.contains(Properties.LEVEL_15)) return s.get(Properties.LEVEL_15) == 0;
+      return s.getFluidState().isStill();
+    }
+
+    public static boolean needsWaterBucketAction(BlockState actual, BlockState expected) {
+      if (expected.isOf(Blocks.WATER) && isStillFluid(expected)) return true;
+      return expected.contains(Properties.WATERLOGGED) && expected.get(Properties.WATERLOGGED)
+        && actual != null && actual.getBlock() == expected.getBlock()
+        && actual.contains(Properties.WATERLOGGED) && !actual.get(Properties.WATERLOGGED);
     }
 
     public Optional<BlockPos> findNearestPlacedStandBlock(ClientWorld world, BlockPos playerPos, CoopSync coop) {
-      BlockPos best = null;
-      double bestD2 = Double.MAX_VALUE;
+      BlockPos best = null; double bestD2 = Double.MAX_VALUE;
       for (BlockPos p : layers.getOrDefault(currentY, List.of())) {
         if (coop != null && coop.isEnabled() && !coop.isInMySector(p)) continue;
         BlockState act = world.getBlockState(p);
@@ -224,19 +222,15 @@ public final class AtbSchem {
 
     public Optional<Task> findNearestStepUpTask(ClientWorld world, BlockPos playerPos, PlayerInventory inv, CoopSync coop) {
       long now = System.currentTimeMillis();
-      Task best = null;
-      double bestScore = Double.MAX_VALUE;
+      Task best = null; double bestScore = Double.MAX_VALUE;
       for (BlockPos p : layers.getOrDefault(currentY, List.of())) {
         if (coop != null && coop.isEnabled() && !coop.isInMySector(p)) continue;
         BlockState exp = map.get(p), act = world.getBlockState(p);
-        if (isMatch(act, exp) || classify(exp) != Phase.MAIN) continue;
-        if (p.equals(playerPos) || p.equals(playerPos.up())) continue;
-
-        boolean needsBreak = !act.isAir() && !act.isReplaceable();
-        Item item = exp.getBlock().asItem();
-        if (!needsBreak && item != Items.AIR && !InvHelper.hasItemAnywhere(inv, item)) continue;
+        if (isMatch(act, exp) || classify(exp, act) != Phase.MAIN || p.equals(playerPos) || p.equals(playerPos.up())) continue;
+        Item item = getRequiredItem(exp, act);
+        if (item == Items.AIR || !InvHelper.hasItemAnywhere(inv, item)) continue;
+        boolean needsBreak = !act.isAir() && !act.isReplaceable() && !needsWaterBucketAction(act, exp);
         if (!needsBreak && !hasAnySupportNeighbor(world, p)) continue;
-
         double sc = Math.sqrt(p.getSquaredDistance(playerPos)) + (deferred.getOrDefault(p, 0L) > now ? 15.0 : 0.0);
         if (sc < bestScore) { bestScore = sc; best = new Task(p, exp, Phase.MAIN, needsBreak); }
       }
@@ -247,9 +241,9 @@ public final class AtbSchem {
       Map<Item, Integer> req = new LinkedHashMap<>();
       for (BlockPos pos : layers.getOrDefault(currentY, List.of())) {
         if (coop != null && coop.isEnabled() && !coop.isInMySector(pos)) continue;
-        BlockState exp = map.get(pos);
-        if (isMatch(world.getBlockState(pos), exp)) continue;
-        Item item = exp.getBlock().asItem();
+        BlockState exp = map.get(pos), act = world.getBlockState(pos);
+        if (isMatch(act, exp)) continue;
+        Item item = getRequiredItem(exp, act);
         if (item != Items.AIR) req.merge(item, 1, Integer::sum);
       }
       Map<Item, Integer> missing = new LinkedHashMap<>();
@@ -260,69 +254,63 @@ public final class AtbSchem {
       return missing;
     }
 
-    public Optional<Task> selectNext(
-      MinecraftClient client, ClientPlayerEntity player, CoopSync coop, AtbEasyPlace easyPlace
-    ) {
+    public boolean isNearestUnfinishedMissingMaterial(ClientWorld world, BlockPos playerPos, PlayerInventory inv, CoopSync coop) {
+      BlockPos nearest = null; double bestD2 = Double.MAX_VALUE;
+      for (BlockPos pos : layers.getOrDefault(currentY, List.of())) {
+        if (coop != null && coop.isEnabled() && !coop.isInMySector(pos)) continue;
+        BlockState exp = map.get(pos), act = world.getBlockState(pos);
+        if (isMatch(act, exp)) continue;
+        double d2 = pos.getSquaredDistance(playerPos);
+        if (d2 < bestD2) { bestD2 = d2; nearest = pos; }
+      }
+      if (nearest == null) return false;
+      Item need = getRequiredItem(map.get(nearest), world.getBlockState(nearest));
+      return need != Items.AIR && !InvHelper.hasItemAnywhere(inv, need);
+    }
+
+    public Optional<Task> selectNext(MinecraftClient client, ClientPlayerEntity player, CoopSync coop, AtbEasyPlace easyPlace) {
       ClientWorld world = client.world;
       PlayerInventory inv = player.getInventory();
       BlockPos playerPos = player.getBlockPos();
       long now = System.currentTimeMillis();
 
       while (currentY <= maxY) {
-        List<Task> closeReady = new ArrayList<>();
-        List<Task> walkReady = new ArrayList<>();
-        List<Task> walkDelayed = new ArrayList<>();
+        List<Task> closeReady = new ArrayList<>(), walkReady = new ArrayList<>(), walkDelayed = new ArrayList<>();
         boolean unfinished = false;
-
         for (BlockPos pos : layers.getOrDefault(currentY, List.of())) {
           BlockState exp = map.get(pos), act = world.getBlockState(pos);
           if (isMatch(act, exp)) continue;
           unfinished = true;
           if (coop != null && coop.isEnabled() && !coop.canWorkOn(pos)) continue;
+          Item item = getRequiredItem(exp, act);
+          if (item == Items.AIR || !InvHelper.hasItemAnywhere(inv, item)) continue;
+          boolean waterAction = needsWaterBucketAction(act, exp);
+          boolean needsBreak = !waterAction && !act.isAir() && !act.isReplaceable();
+          if (!needsBreak && !waterAction && !hasAnySupportNeighbor(world, pos)) continue;
+          if (waterAction && act.isAir() && !hasAnySupportNeighbor(world, pos)) continue;
 
-          boolean needsBreak = !act.isAir() && !act.isReplaceable();
-          Item item = exp.getBlock().asItem();
-          if (!needsBreak && item != Items.AIR && !InvHelper.hasItemAnywhere(inv, item)) continue;
-          if (!needsBreak && !hasAnySupportNeighbor(world, pos)) continue;
-
-          Task t = new Task(pos, exp, classify(exp), needsBreak);
-          boolean isDeferred = deferred.getOrDefault(pos, 0L) > now;
-
-          if (!isDeferred && AtbMovement.canPlaceCloseAndLegit(client, player, t, easyPlace)) {
-            closeReady.add(t);
-          } else if (!isDeferred) {
-            walkReady.add(t);
-          } else {
-            walkDelayed.add(t);
-          }
+          Task t = new Task(pos, exp, classify(exp, act), needsBreak);
+          boolean isDef = deferred.getOrDefault(pos, 0L) > now;
+          if (!isDef && AtbMovement.canPlaceCloseAndLegit(client, player, t, easyPlace)) closeReady.add(t);
+          else if (!isDef) walkReady.add(t);
+          else walkDelayed.add(t);
         }
-
         if (!unfinished) {
           if (coop != null && coop.isEnabled() && !coop.tryAdvanceLayer(currentY)) return Optional.empty();
-          failCounts.clear(); deferred.clear(); lastPlacedPos = null; currentY++; continue;
+          failCounts.clear(); deferred.clear(); currentY++; continue;
         }
-
         if (!closeReady.isEmpty()) {
           int minP = closeReady.stream().mapToInt(t -> t.phase.prio).min().orElse(0);
-          return closeReady.stream().filter(t -> t.phase.prio == minP)
-            .min(Comparator.comparingDouble(t -> scoreContinuity(t.pos, playerPos, coop)));
+          return closeReady.stream().filter(t -> t.phase.prio == minP).min(Comparator.comparingDouble(t -> t.pos.getSquaredDistance(playerPos)));
         }
-
         List<Task> pool = !walkReady.isEmpty() ? walkReady : walkDelayed;
         if (pool.isEmpty()) return Optional.empty();
         int minP = pool.stream().mapToInt(t -> t.phase.prio).min().orElse(0);
-        return pool.stream().filter(t -> t.phase.prio == minP)
-          .min(Comparator.comparingDouble(t -> scoreContinuity(t.pos, playerPos, coop)));
+        return pool.stream().filter(t -> t.phase.prio == minP).min(Comparator.comparingDouble(t ->
+          Math.sqrt(t.pos.getSquaredDistance(playerPos)) + ((coop != null && coop.isEnabled() && !coop.isInMySector(t.pos)) ? 24.0 : 0.0) + failCounts.getOrDefault(t.pos, 0) * 1.5
+        ));
       }
       return Optional.empty();
-    }
-
-    private double scoreContinuity(BlockPos pos, BlockPos playerPos, CoopSync coop) {
-      double d = Math.sqrt(pos.getSquaredDistance(playerPos));
-      double secPen = (coop != null && coop.isEnabled() && !coop.isInMySector(pos)) ? 24.0 : 0.0;
-      double failPen = failCounts.getOrDefault(pos, 0) * 2.5;
-      double contBonus = (lastPlacedPos != null && pos.getSquaredDistance(lastPlacedPos) <= 2.2) ? -0.9 : 0.0;
-      return d + secPen + failPen + contBonus;
     }
 
     private boolean hasAnySupportNeighbor(ClientWorld world, BlockPos pos) {
@@ -333,9 +321,9 @@ public final class AtbSchem {
       return false;
     }
 
-    public static Phase classify(BlockState s) {
-      Block b = s.getBlock();
-      if (b instanceof FluidBlock || (s.contains(Properties.WATERLOGGED) && s.get(Properties.WATERLOGGED))) return Phase.FLUID;
+    public static Phase classify(BlockState exp, BlockState act) {
+      Block b = exp.getBlock();
+      if (b instanceof FluidBlock || needsWaterBucketAction(act, exp)) return Phase.FLUID;
       if (b instanceof RedstoneWireBlock || b instanceof TorchBlock || b instanceof AbstractRailBlock
         || b instanceof CarpetBlock || b instanceof SugarCaneBlock || b instanceof LeverBlock
         || b instanceof ButtonBlock || b instanceof RepeaterBlock || b instanceof ComparatorBlock) return Phase.FRAGILE;
@@ -343,7 +331,12 @@ public final class AtbSchem {
     }
 
     public static boolean isMatch(BlockState a, BlockState e) {
+      if (e.isOf(Blocks.WATER) || e.isOf(Blocks.LAVA)) {
+        if (!isStillFluid(e)) return true;
+        return a.getBlock() == e.getBlock() && isStillFluid(a);
+      }
       if (a.getBlock() != e.getBlock()) return false;
+      if (e.contains(Properties.WATERLOGGED) && a.contains(Properties.WATERLOGGED) && a.get(Properties.WATERLOGGED) != e.get(Properties.WATERLOGGED)) return false;
       if (e.contains(Properties.FACING) && a.contains(Properties.FACING) && a.get(Properties.FACING) != e.get(Properties.FACING)) return false;
       if (e.contains(Properties.HORIZONTAL_FACING) && a.contains(Properties.HORIZONTAL_FACING) && a.get(Properties.HORIZONTAL_FACING) != e.get(Properties.HORIZONTAL_FACING)) return false;
       if (e.contains(Properties.SLAB_TYPE) && a.contains(Properties.SLAB_TYPE) && a.get(Properties.SLAB_TYPE) != e.get(Properties.SLAB_TYPE)) return false;
@@ -353,7 +346,7 @@ public final class AtbSchem {
     }
 
     public void defer(BlockPos pos, long ms) { deferred.put(pos, System.currentTimeMillis() + ms); }
-    public void recordFail(BlockPos pos) { defer(pos, Math.min(4000L, 650L * failCounts.merge(pos, 1, Integer::sum))); }
+    public void recordFail(BlockPos pos) { defer(pos, Math.min(3500L, 600L * failCounts.merge(pos, 1, Integer::sum))); }
     public void clearFail(BlockPos pos) { failCounts.remove(pos); deferred.remove(pos); }
     public int getCurrentY() { return currentY; }
     public int getMaxY() { return maxY; }
