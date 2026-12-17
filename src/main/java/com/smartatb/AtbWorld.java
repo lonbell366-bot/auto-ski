@@ -23,7 +23,7 @@ public final class AtbWorld {
   private AtbWorld() {}
 
   public static final class BuildEngine {
-    private enum State { IDLE, SELECT, WALKING, CLIMB_BLOCK, AIMING, BREAKING, ACTING, VERIFYING }
+    private enum State { IDLE, SELECT, WALKING, CLIMB_BLOCK, EDGE_PEEK, AIMING, BREAKING, ACTING, VERIFYING }
 
     private final HumanDelay delay = new HumanDelay();
     private final LegitRotator rotator = new LegitRotator();
@@ -37,14 +37,13 @@ public final class AtbWorld {
 
     private State state = State.IDLE;
     private boolean running = false, climbAfterPlace = false;
-    private int steppedUpLayerY = Integer.MIN_VALUE;
     private BlockPos climbTargetPos = null;
     private LayerPlanner.Task task;
     private AtbEasyPlace.PlacementPlan plan;
     private List<BlockPos> path = List.of();
-    private int pathIdx = 0, aimRetryCount = 0, repathCount = 0, dirSettleTicks = 0;
-    private long verifyStartMs = 0L, lastMoveCheckMs = 0L, climbStartMs = 0L, aimSettleReadyMs = 0L;
-    private double lastMoveX = 0, lastMoveZ = 0;
+    private int pathIdx = 0, aimRetry = 0, repath = 0, dirTicks = 0, crouchTicks = 0;
+    private long verifyMs = 0L, moveChkMs = 0L, climbMs = 0L, climbRetryMs = 0L, peekMs = 0L, settleMs = 0L;
+    private double lastX = 0, lastZ = 0;
     private String status = "Paused (Bam F10 de xay)";
 
     public BuildEngine(CoopSync coop) { this.coop = coop; }
@@ -57,7 +56,7 @@ public final class AtbWorld {
       if (synced.isEmpty()) { AtbDiagnostics.warn("NO_LITEMATICA", "Khong thay schematic dang bat.", null); return false; }
       LitematicaBridge.SyncedSchematic sc = synced.get();
       planner.load(sc.displayName(), sc.worldBlocks(), coop);
-      steppedUpLayerY = Integer.MIN_VALUE;
+      climbRetryMs = 0L;
       AtbDiagnostics.info("LOAD_OK", "Da quet: " + sc.displayName() + " (" + sc.worldBlocks().size() + " blocks)", null);
       if (client.player != null) client.player.sendMessage(Text.literal("§a[SmartATB] Da quet: §f" + sc.displayName() + " (" + sc.worldBlocks().size() + " blocks)"), false);
       return true;
@@ -79,7 +78,7 @@ public final class AtbWorld {
         return;
       }
       running = true; task = null; plan = null; climbTargetPos = null; climbAfterPlace = false;
-      steppedUpLayerY = Integer.MIN_VALUE; AtbDiagnostics.onSessionStart();
+      climbRetryMs = 0L; AtbDiagnostics.onSessionStart();
       state = State.SELECT; status = "Dang xay...";
     }
 
@@ -87,236 +86,232 @@ public final class AtbWorld {
       if (client.player == null || client.world == null || client.interactionManager == null) return;
       rotator.tick(client);
       easyPlace.tickSwapBack(client, delay);
-      ClientPlayerEntity player = client.player;
+      ClientPlayerEntity p = client.player;
 
-      if (autoEat.isEating() || autoEat.shouldStartEating(player)) {
-        AtbMovement.stopMove(client, false); status = "AutoEat: Thit bo chin (<=3 dui)"; autoEat.tick(client, delay); return;
-      }
+      if (autoEat.isEating() || autoEat.shouldStartEating(p)) { AtbMovement.stopMove(client, false); status = "AutoEat: Thit bo chin (<=3 dui)"; autoEat.tick(client, delay); return; }
       if (!running || !planner.isLoaded()) return;
 
-      if (coop.isEnabled() && delay.canAct(HumanDelay.ActionType.COOP_SYNC_POLL)) {
-        coop.broadcastMyPosition(player.getBlockPos()); delay.markActed(HumanDelay.ActionType.COOP_SYNC_POLL);
-      }
-      if (sellBuckets.isActive() || (!orderRestock.isActive() && sellBuckets.shouldTrigger(player))) {
-        AtbMovement.stopMove(client, false); if (!sellBuckets.isActive()) sellBuckets.start();
-        status = "AutoSell: >= 8 xo rong"; sellBuckets.tick(client, delay); return;
-      }
-      if (orderRestock.isActive()) {
-        AtbMovement.stopMove(client, false); status = orderRestock.getStatusText(); orderRestock.tick(client, delay); return;
-      }
+      if (coop.isEnabled() && delay.canAct(HumanDelay.ActionType.COOP_SYNC_POLL)) { coop.broadcastMyPosition(p.getBlockPos()); delay.markActed(HumanDelay.ActionType.COOP_SYNC_POLL); }
+      if (sellBuckets.isActive() || (!orderRestock.isActive() && sellBuckets.shouldTrigger(p))) { AtbMovement.stopMove(client, false); if (!sellBuckets.isActive()) sellBuckets.start(); status = "AutoSell: >= 8 xo rong"; sellBuckets.tick(client, delay); return; }
+      if (orderRestock.isActive()) { AtbMovement.stopMove(client, false); status = orderRestock.getStatusText(); orderRestock.tick(client, delay); return; }
       if (delay.isInMicroPause()) { AtbMovement.stopMove(client, false); status = "Micro-pause (Anti-Ban)"; return; }
 
-      AtbDiagnostics.checkAfkHealth(running, player, status, planner.getCurrentY(), getCurrentTargetBlock());
+      AtbDiagnostics.checkAfkHealth(running, p, status, planner.getCurrentY(), getCurrentTargetBlock());
       long now = System.currentTimeMillis();
       switch (state) {
-        case SELECT -> handleSelect(client, player, now);
-        case CLIMB_BLOCK -> handleClimbBlock(client, player, now);
-        case WALKING -> handleWalking(client, player, now);
-        case AIMING -> handleAiming(client, player, now);
-        case BREAKING -> { if (!rotator.isRotating() && task != null && AtbMovement.tickBreak(client, player, task.pos(), delay)) state = State.SELECT; }
-        case ACTING -> handleActing(client, player, now);
+        case SELECT -> handleSelect(client, p, now);
+        case CLIMB_BLOCK -> handleClimbBlock(client, p, now);
+        case WALKING -> handleWalking(client, p, now);
+        case EDGE_PEEK -> handleEdgePeek(client, p, now);
+        case AIMING -> handleAiming(client, p, now);
+        case BREAKING -> { if (!rotator.isRotating() && task != null && AtbMovement.tickBreak(client, p, task.pos(), delay)) state = State.SELECT; }
+        case ACTING -> handleActing(client, p, now);
         case VERIFYING -> handleVerifying(client, now);
         case IDLE -> {}
       }
     }
 
-    private void handleSelect(MinecraftClient client, ClientPlayerEntity player, long now) {
+    private void handleSelect(MinecraftClient client, ClientPlayerEntity p, long now) {
       int layerY = planner.getCurrentY();
 
       if (Config.get().autoOrderRestockEnabled
-        && InvHelper.countEmptySlots(player.getInventory()) > Config.get().orderMinFreeSlotsToKeep
-        && planner.isNearestUnfinishedMissingMaterial(client.world, player.getBlockPos(), player.getInventory(), coop)) {
-        Map<Item, Integer> missing = planner.computeMissingForCurrentLayer(client.world, player.getInventory(), coop);
+        && InvHelper.countEmptySlots(p.getInventory()) > Config.get().orderMinFreeSlotsToKeep
+        && planner.isNearestUnfinishedMissingMaterial(client.world, p.getBlockPos(), p.getInventory(), coop)) {
+        Map<Item, Integer> missing = planner.computeMissingForCurrentLayer(client.world, p.getInventory(), coop);
         if (!missing.isEmpty() && orderRestock.startRestockForLayer(missing)) {
           AtbMovement.stopMove(client, true); status = "Lay do /order (" + missing.size() + " loai)"; return;
         }
       }
 
-      boolean needStepUp = Config.get().cornerStepUpPerLayer
-        && ((steppedUpLayerY != layerY && player.getBlockPos().getY() <= layerY) || player.getBlockPos().getY() < layerY);
-      if (needStepUp) {
-        if (player.getBlockPos().getY() >= layerY + 1) steppedUpLayerY = layerY;
-        else {
-          Optional<BlockPos> near = planner.findNearestPlacedStandBlock(client.world, player.getBlockPos(), coop);
-          if (near.isPresent() && near.get().getSquaredDistance(player.getBlockPos()) <= 36.0) { startClimbingOnto(client, player, near.get(), now); return; }
-          Optional<LayerPlanner.Task> st = planner.findNearestStepUpTask(client.world, player.getBlockPos(), player.getInventory(), coop);
-          if (st.isPresent()) { climbAfterPlace = true; climbTargetPos = st.get().pos(); startWorkingOnTask(client, player, st.get(), now); status = "Dat 1 block len tang Y=" + layerY; return; }
-          steppedUpLayerY = layerY;
+      if (Config.get().cornerStepUpPerLayer && p.getBlockPos().getY() <= layerY && now >= climbRetryMs) {
+        Optional<BlockPos> near = planner.findNearestPlacedStandBlock(client.world, p.getBlockPos(), coop);
+        if (near.isPresent() && near.get().getSquaredDistance(p.getBlockPos()) <= 144.0) { startClimb(client, p, near.get(), now); return; }
+        Optional<LayerPlanner.Task> st = planner.findNearestStepUpTask(client.world, p.getBlockPos(), p.getInventory(), coop);
+        if (st.isPresent()) {
+          climbAfterPlace = true; climbTargetPos = st.get().pos();
+          startTask(client, p, st.get(), now); status = "Dat 1 block & leo len Y=" + (layerY + 1); return;
         }
       }
 
       climbAfterPlace = false;
-      Optional<LayerPlanner.Task> next = planner.selectNext(client, player, coop, easyPlace);
+      Optional<LayerPlanner.Task> next = planner.selectNext(client, p, coop, easyPlace);
       if (next.isEmpty()) {
         AtbMovement.stopMove(client, true);
-        Map<Item, Integer> missing = planner.computeMissingForCurrentLayer(client.world, player.getInventory(), coop);
+        Map<Item, Integer> missing = planner.computeMissingForCurrentLayer(client.world, p.getInventory(), coop);
         if (!missing.isEmpty()) {
           if (Config.get().autoOrderRestockEnabled && orderRestock.startRestockForLayer(missing)) { status = "Thieu " + missing.size() + " loai -> /order"; return; }
-          AtbDiagnostics.reportMissingMaterials(missing, layerY, player.getBlockPos()); status = "Thieu vat lieu tang Y=" + layerY; return;
+          AtbDiagnostics.reportMissingMaterials(missing, layerY, p.getBlockPos()); status = "Thieu vat lieu tang Y=" + layerY; return;
         }
-        status = "Hoan thanh / Cho tang Y=" + planner.getCurrentY(); return;
+        status = "Hoan thanh / Cho tang Y=" + layerY; return;
       }
       LayerPlanner.Task t = next.get();
       if (AtbMovement.entityBlocking(client, t.pos())) { planner.defer(t.pos(), 1800L); return; }
       if (coop.isEnabled() && !coop.claimBlock(t.pos())) return;
-      startWorkingOnTask(client, player, t, now);
+      startTask(client, p, t, now);
     }
 
-    private void startClimbingOnto(MinecraftClient client, ClientPlayerEntity player, BlockPos blockPos, long now) {
-      climbTargetPos = blockPos; climbStartMs = now;
-      path = pathfinder.findPathAdjacent(client.world, player.getBlockPos(), blockPos, coop);
-      pathIdx = AtbMovement.skipCurrentPosIndex(path, player.getBlockPos());
-      state = State.CLIMB_BLOCK; status = "Leo len block tang Y=" + planner.getCurrentY();
+    private void startClimb(MinecraftClient client, ClientPlayerEntity p, BlockPos pos, long now) {
+      climbTargetPos = pos; climbMs = now;
+      path = pathfinder.findPathAdjacent(client.world, p.getBlockPos(), pos, coop);
+      pathIdx = AtbMovement.skipCurrentPosIndex(path, p.getBlockPos());
+      state = State.CLIMB_BLOCK; status = "Leo len mat tang Y=" + (planner.getCurrentY() + 1);
     }
 
-    private void handleClimbBlock(MinecraftClient client, ClientPlayerEntity player, long now) {
-      if (player.getBlockPos().getY() >= planner.getCurrentY() + 1) {
-        AtbMovement.releaseMoveKeys(client); steppedUpLayerY = planner.getCurrentY(); climbTargetPos = null; state = State.SELECT; return;
-      }
-      if (climbTargetPos == null || now - climbStartMs > 4500L) {
-        AtbMovement.releaseMoveKeys(client); steppedUpLayerY = planner.getCurrentY();
+    private void handleClimbBlock(MinecraftClient client, ClientPlayerEntity p, long now) {
+      if (p.getBlockPos().getY() >= planner.getCurrentY() + 1) { AtbMovement.releaseMoveKeys(client); climbTargetPos = null; state = State.SELECT; return; }
+      if (climbTargetPos == null || now - climbMs > 4500L) {
+        AtbMovement.releaseMoveKeys(client); climbRetryMs = now + 2500L;
         if (climbTargetPos != null) { AtbDiagnostics.warn("LEO_LOI", "Khong leo len duoc tang Y=" + planner.getCurrentY(), climbTargetPos); planner.defer(climbTargetPos, 2500L); }
         climbTargetPos = null; state = State.SELECT; return;
       }
-      double distXZ = Math.hypot(player.getX() - (climbTargetPos.getX() + 0.5), player.getZ() - (climbTargetPos.getZ() + 0.5));
+      double distXZ = Math.hypot(p.getX() - (climbTargetPos.getX() + 0.5), p.getZ() - (climbTargetPos.getZ() + 0.5));
       if (distXZ > 1.75 && pathIdx < path.size()) {
         AtbMovement.followPathNode(client, path, pathIdx, rotator, delay);
-        if (AtbMovement.reachedNode(player, path.get(pathIdx), 0.55, 1.2)) pathIdx++;
+        if (AtbMovement.reachedNode(p, path.get(pathIdx), 0.55, 1.2)) pathIdx++;
         return;
       }
       AtbMovement.climbOntoBlock(client, climbTargetPos, rotator, delay);
     }
 
-    private void handleWalking(MinecraftClient client, ClientPlayerEntity player, long now) {
+    private void handleWalking(MinecraftClient client, ClientPlayerEntity p, long now) {
       if (task == null) { state = State.SELECT; return; }
       Item need = LayerPlanner.getRequiredItem(task.expected(), client.world.getBlockState(task.pos()));
-      if (need == Items.AIR || !InvHelper.hasItemAnywhere(player.getInventory(), need)) {
-        AtbMovement.stopMove(client, true); coop.releaseBlock(task.pos()); task = null; state = State.SELECT; return;
-      }
-      if (AtbMovement.canPlaceCloseAndLegit(client, player, task, easyPlace)) { AtbMovement.releaseMoveKeys(client); state = State.AIMING; return; }
+      if (need == Items.AIR || !InvHelper.hasItemAnywhere(p.getInventory(), need)) { AtbMovement.stopMove(client, true); coop.releaseBlock(task.pos()); task = null; state = State.SELECT; return; }
+      if (AtbMovement.canPlaceCloseAndLegit(client, p, task, easyPlace)) { AtbMovement.releaseMoveKeys(client); enterAim(); return; }
       if (pathIdx >= path.size()) {
         AtbMovement.releaseMoveKeys(client);
-        if (AtbMovement.canPlaceCloseAndLegit(client, player, task, easyPlace)) state = State.AIMING;
-        else if (player.getBlockPos().getSquaredDistance(task.pos()) > 14.0 && repathCount < 2) {
-          repathCount++;
-          path = pathfinder.findPathToPlace(client.world, player.getBlockPos(), task.pos(), task.expected(), planner.getCurrentY(), coop);
-          pathIdx = AtbMovement.skipCurrentPosIndex(path, player.getBlockPos());
-          if (path.isEmpty() || pathIdx >= path.size()) resetTaskWithFail(task.pos());
-        } else { AtbDiagnostics.warn("GOC_KHUAT", "Mat tua bi che: " + blockName(task), task.pos()); resetTaskWithFail(task.pos()); }
+        if (AtbMovement.canPlaceCloseAndLegit(client, p, task, easyPlace)) enterAim();
+        else if (p.getBlockPos().getY() == task.pos().getY() + 1 && p.getBlockPos().getSquaredDistance(task.pos()) <= 4.5) { peekMs = now; state = State.EDGE_PEEK; }
+        else if (p.getBlockPos().getSquaredDistance(task.pos()) > 14.0 && repath < 2) {
+          repath++; path = pathfinder.findPathToPlace(client.world, p, p.getBlockPos(), task.pos(), task.expected(), planner.getCurrentY(), coop);
+          pathIdx = AtbMovement.skipCurrentPosIndex(path, p.getBlockPos());
+          if (path.isEmpty() || pathIdx >= path.size()) failTask(task.pos());
+        } else { AtbDiagnostics.warn("GOC_KHUAT", "Mat tua bi che: " + bName(task), task.pos()); failTask(task.pos()); }
         return;
       }
-      if (now - lastMoveCheckMs > 1800L) {
-        double moved = Math.hypot(player.getX() - lastMoveX, player.getZ() - lastMoveZ);
-        lastMoveCheckMs = now; lastMoveX = player.getX(); lastMoveZ = player.getZ();
+      if (now - moveChkMs > 1800L) {
+        double moved = Math.hypot(p.getX() - lastX, p.getZ() - lastZ);
+        moveChkMs = now; lastX = p.getX(); lastZ = p.getZ();
         if (moved < 0.22) {
-          if (repathCount < 1) {
-            repathCount++;
-            path = pathfinder.findPathToPlace(client.world, player.getBlockPos(), task.pos(), task.expected(), planner.getCurrentY(), coop);
-            pathIdx = AtbMovement.skipCurrentPosIndex(path, player.getBlockPos());
+          if (repath < 1) {
+            repath++; path = pathfinder.findPathToPlace(client.world, p, p.getBlockPos(), task.pos(), task.expected(), planner.getCurrentY(), coop);
+            pathIdx = AtbMovement.skipCurrentPosIndex(path, p.getBlockPos());
             if (!path.isEmpty() && pathIdx < path.size()) return;
           }
-          AtbDiagnostics.error("KET_DI_CHUYEN", "Bi ket khi di toi " + blockName(task), task.pos());
-          AtbMovement.stopMove(client, false); resetTaskWithFail(task.pos()); return;
+          AtbDiagnostics.error("KET_DI_CHUYEN", "Bi ket khi di toi " + bName(task), task.pos());
+          AtbMovement.stopMove(client, false); failTask(task.pos()); return;
         }
       }
       AtbMovement.followPathNode(client, path, pathIdx, rotator, delay);
-      if (AtbMovement.reachedNode(player, path.get(pathIdx), 0.55, 1.2)) pathIdx++;
+      if (AtbMovement.reachedNode(p, path.get(pathIdx), 0.55, 1.2)) pathIdx++;
     }
 
-    private void handleAiming(MinecraftClient client, ClientPlayerEntity player, long now) {
+    private void handleEdgePeek(MinecraftClient client, ClientPlayerEntity p, long now) {
+      if (task == null) { state = State.SELECT; return; }
+      if (AtbMovement.canPlaceCloseAndLegit(client, p, task, easyPlace)) { AtbMovement.releaseMoveKeys(client); enterAim(); return; }
+      if (now - peekMs > 1100L) { AtbMovement.releaseMoveKeys(client); failTask(task.pos()); return; }
+      AtbMovement.sneakEdgePeek(client, task.pos());
+    }
+
+    private void handleAiming(MinecraftClient client, ClientPlayerEntity p, long now) {
       if (task == null) { state = State.SELECT; return; }
       AtbMovement.releaseMoveKeys(client);
-      if (!AtbMovement.isPlayerStopped(player)) return;
+      if (!AtbMovement.isPlayerStopped(p)) return;
 
       BlockState actual = client.world.getBlockState(task.pos());
       if (task.needsBreak()) {
         if (actual.isAir() || actual.isReplaceable()) { state = State.SELECT; return; }
-        if (AtbMovement.requiresSilkTouch(actual) && !AtbMovement.hasSilkTouch(player.getMainHandStack())) { AtbDiagnostics.warn("CAN_SILK", "Can Silk Touch: " + actual.getBlock().getName().getString(), task.pos()); resetTaskWithFail(task.pos()); return; }
+        if (AtbMovement.requiresSilkTouch(actual) && !AtbMovement.hasSilkTouch(p.getMainHandStack())) { AtbDiagnostics.warn("CAN_SILK", "Can Silk Touch: " + actual.getBlock().getName().getString(), task.pos()); failTask(task.pos()); return; }
         if (!delay.canAct(HumanDelay.ActionType.ROTATE_RETARGET)) return;
-        rotator.aimAt(player, Vec3d.ofCenter(task.pos()), delay); state = State.BREAKING; return;
+        rotator.aimAt(p, Vec3d.ofCenter(task.pos()), delay); state = State.BREAKING; return;
+      }
+
+      if (Config.get().sneakBeforePlace) {
+        if (!client.options.sneakKey.isPressed()) {
+          if (!delay.canAct(HumanDelay.ActionType.SNEAK_TOGGLE)) return;
+          client.options.sneakKey.setPressed(true); delay.markActed(HumanDelay.ActionType.SNEAK_TOGGLE); crouchTicks = 0; return;
+        }
+        if (!p.isSneaking() || ++crouchTicks < 2) return;
+      }
+
+      double reach = (AtbEasyPlace.getRequiredPlayerLookDir(task.expected()) != null) ? Math.max(4.0, Config.get().maxPlaceReach) : Math.max(3.5, Config.get().closePlaceReach);
+      Optional<AtbEasyPlace.PlacementPlan> solved = easyPlace.solveLegitPlacement(client.world, p, task.pos(), task.expected(), reach, false);
+      if (solved.isEmpty()) {
+        if (p.getBlockPos().getY() == task.pos().getY() + 1 && p.getBlockPos().getSquaredDistance(task.pos()) <= 4.5) { peekMs = now; state = State.EDGE_PEEK; return; }
+        AtbDiagnostics.warn("KHONG_MAT_TUA", "Khong thay mat tua cho " + bName(task), task.pos()); failTask(task.pos()); return;
       }
 
       Item need = LayerPlanner.getRequiredItem(task.expected(), actual);
-      if (need == Items.AIR || !InvHelper.hasItemAnywhere(player.getInventory(), need)) { coop.releaseBlock(task.pos()); task = null; state = State.SELECT; return; }
-      if (!player.getMainHandStack().isOf(need)) {
-        if (!AtbMovement.keepSafeWalk(client)) client.options.sneakKey.setPressed(false);
-        if (!InvHelper.ensureItemInMainHand(client, need, Config.get().buildHotbarSlot, delay)) return;
-      }
-      if (Config.get().sneakBeforePlace && !client.options.sneakKey.isPressed()) {
-        if (!delay.canAct(HumanDelay.ActionType.SNEAK_TOGGLE)) return;
-        client.options.sneakKey.setPressed(true); delay.markActed(HumanDelay.ActionType.SNEAK_TOGGLE); return;
-      }
+      if (need == Items.AIR || !InvHelper.hasItemAnywhere(p.getInventory(), need)) { coop.releaseBlock(task.pos()); task = null; state = State.SELECT; return; }
+      if (!p.getMainHandStack().isOf(need) && !InvHelper.ensureItemInMainHand(client, need, Config.get().buildHotbarSlot, delay)) return;
 
-      double reach = (AtbEasyPlace.getRequiredPlayerLookDir(task.expected()) != null) ? Math.max(3.9, Config.get().maxPlaceReach) : Math.max(3.4, Config.get().closePlaceReach);
-      Optional<AtbEasyPlace.PlacementPlan> solved = easyPlace.solveLegitPlacement(client.world, player, task.pos(), task.expected(), reach, false);
-      if (solved.isEmpty()) { AtbDiagnostics.warn("KHONG_MAT_TUA", "Khong tim thay mat tua cho " + blockName(task), task.pos()); resetTaskWithFail(task.pos()); return; }
-      plan = solved.get(); aimSettleReadyMs = 0L; dirSettleTicks = 0;
-
+      plan = solved.get(); settleMs = 0L; dirTicks = 0;
       if (plan.requiredLookDir() != null && !plan.naturalAnglesMatch()) {
-        if (AtbEasyPlace.doNaturalAnglesMatch(player.getYaw(), player.getPitch(), plan.requiredLookDir(), plan.lookNeedsFull3D())) { dirSettleTicks = 2; state = State.ACTING; return; }
+        if (AtbEasyPlace.doNaturalAnglesMatch(p.getYaw(), p.getPitch(), plan.requiredLookDir(), plan.lookNeedsFull3D())) { dirTicks = 2; state = State.ACTING; return; }
       } else if (rotator.verifyLegitRaycast(client, plan.supportPos(), plan.supportFace(), Math.max(4.3, reach)) != null) {
-        aimSettleReadyMs = now + HumanDelay.sampleGaussian(45, 110, 70, 15); state = State.ACTING; return;
+        settleMs = now + HumanDelay.sampleGaussian(45, 110, 70, 15); state = State.ACTING; return;
       }
       if (!delay.canAct(HumanDelay.ActionType.ROTATE_RETARGET)) return;
-      AtbMovement.aimForPlan(player, plan, rotator, delay);
-      state = State.ACTING;
+      AtbMovement.aimForPlan(p, plan, rotator, delay); state = State.ACTING;
     }
 
-    private void handleActing(MinecraftClient client, ClientPlayerEntity player, long now) {
-      if (rotator.isRotating() || task == null || plan == null || !AtbMovement.isPlayerStopped(player) || !delay.canAct(HumanDelay.ActionType.PLACE_BLOCK)) return;
+    private void handleActing(MinecraftClient client, ClientPlayerEntity p, long now) {
+      if (rotator.isRotating() || task == null || plan == null || !AtbMovement.isPlayerStopped(p) || !delay.canAct(HumanDelay.ActionType.PLACE_BLOCK)) return;
 
       BlockHitResult hit;
       if (plan.requiredLookDir() != null && !plan.naturalAnglesMatch()) {
-        if (!AtbEasyPlace.doNaturalAnglesMatch(player.getYaw(), player.getPitch(), plan.requiredLookDir(), plan.lookNeedsFull3D())) {
-          dirSettleTicks = 0; AtbMovement.aimForPlan(player, plan, rotator, delay); return;
+        if (!AtbEasyPlace.doNaturalAnglesMatch(p.getYaw(), p.getPitch(), plan.requiredLookDir(), plan.lookNeedsFull3D())) {
+          dirTicks = 0; AtbMovement.aimForPlan(p, plan, rotator, delay); return;
         }
-        if (++dirSettleTicks < 2) return;
+        if (++dirTicks < 2) return;
         hit = new BlockHitResult(plan.hitPoint(), plan.supportFace(), plan.supportPos(), false);
       } else {
         hit = rotator.verifyLegitRaycast(client, plan.supportPos(), plan.supportFace(), Math.max(4.3, Config.get().maxPlaceReach));
         if (hit == null) {
-          if (aimRetryCount < 2) { aimRetryCount++; aimSettleReadyMs = 0L; rotator.aimAt(player, LegitRotator.facePoint(plan.supportPos(), plan.supportFace(), 0.5, 0.5), delay); return; }
-          AtbDiagnostics.warn("LECH_RAYCAST", "Tam ngam bi che/lech: " + blockName(task), task.pos()); resetTaskWithFail(task.pos()); return;
+          if (aimRetry < 2) { aimRetry++; settleMs = 0L; rotator.aimAt(p, LegitRotator.facePoint(plan.supportPos(), plan.supportFace(), 0.5, 0.5), delay); return; }
+          AtbDiagnostics.warn("LECH_RAYCAST", "Tam ngam bi che/lech: " + bName(task), task.pos()); failTask(task.pos()); return;
         }
-        if (aimSettleReadyMs == 0L) { aimSettleReadyMs = now + HumanDelay.sampleGaussian(45, 115, 72, 16); return; }
-        if (now < aimSettleReadyMs) return;
+        if (settleMs == 0L) { settleMs = now + HumanDelay.sampleGaussian(45, 115, 72, 16); return; }
+        if (now < settleMs) return;
       }
 
-      AtbMovement.placeHit(client, player, hit, plan.isFluidPlace(), delay);
-      if (Config.get().verifyServerBlockState) { verifyStartMs = now; state = State.VERIFYING; }
-      else completeCurrentTask(client, player, now);
+      AtbMovement.placeHit(client, p, hit, plan.isFluidPlace(), delay);
+      if (Config.get().verifyServerBlockState) { verifyMs = now; state = State.VERIFYING; }
+      else doneTask(client, p, now);
     }
 
     private void handleVerifying(MinecraftClient client, long now) {
       if (task == null) { state = State.SELECT; return; }
-      if (LayerPlanner.isMatch(client.world.getBlockState(task.pos()), task.expected())) completeCurrentTask(client, client.player, now);
-      else if (now - verifyStartMs > 900L) { AtbDiagnostics.error("SERVER_CHAN", "Dat " + blockName(task) + " that bai/sai huong", task.pos()); resetTaskWithFail(task.pos()); }
+      if (LayerPlanner.isMatch(client.world.getBlockState(task.pos()), task.expected())) doneTask(client, client.player, now);
+      else if (now - verifyMs > 900L) { AtbDiagnostics.error("SERVER_CHAN", "Dat " + bName(task) + " that bai/sai huong", task.pos()); failTask(task.pos()); }
     }
 
-    private void startWorkingOnTask(MinecraftClient client, ClientPlayerEntity player, LayerPlanner.Task t, long now) {
-      task = t; plan = null; aimRetryCount = 0; repathCount = 0; aimSettleReadyMs = 0L; dirSettleTicks = 0;
-      status = "Y=" + planner.getCurrentY() + " | " + blockName(t);
-      if (AtbMovement.canPlaceCloseAndLegit(client, player, t, easyPlace)) { AtbMovement.releaseMoveKeys(client); state = State.AIMING; return; }
+    private void startTask(MinecraftClient client, ClientPlayerEntity p, LayerPlanner.Task t, long now) {
+      task = t; plan = null; aimRetry = 0; repath = 0; settleMs = 0L; dirTicks = 0; crouchTicks = 0;
+      status = "Y=" + planner.getCurrentY() + " | " + bName(t);
+      if (AtbMovement.canPlaceCloseAndLegit(client, p, t, easyPlace)) { AtbMovement.releaseMoveKeys(client); enterAim(); return; }
       if (!AtbMovement.keepSafeWalk(client)) client.options.sneakKey.setPressed(false);
-      path = pathfinder.findPathToPlace(client.world, player.getBlockPos(), t.pos(), t.expected(), planner.getCurrentY(), coop);
-      pathIdx = AtbMovement.skipCurrentPosIndex(path, player.getBlockPos());
-      lastMoveCheckMs = now; lastMoveX = player.getX(); lastMoveZ = player.getZ();
-      if (path.isEmpty() || pathIdx >= path.size()) { AtbDiagnostics.warn("KHONG_DUONG", "Khong tim duoc duong toi " + blockName(t), t.pos()); resetTaskWithFail(t.pos()); }
-      else state = State.WALKING;
+      path = pathfinder.findPathToPlace(client.world, p, p.getBlockPos(), t.pos(), t.expected(), planner.getCurrentY(), coop);
+      pathIdx = AtbMovement.skipCurrentPosIndex(path, p.getBlockPos());
+      moveChkMs = now; lastX = p.getX(); lastZ = p.getZ();
+      if (path.isEmpty() || pathIdx >= path.size()) {
+        if (p.getBlockPos().getY() == t.pos().getY() + 1 && p.getBlockPos().getSquaredDistance(t.pos()) <= 4.5) { peekMs = now; state = State.EDGE_PEEK; return; }
+        AtbDiagnostics.warn("KHONG_DUONG", "Khong tim duoc duong toi " + bName(t), t.pos()); failTask(t.pos());
+      } else state = State.WALKING;
     }
 
-    private String blockName(LayerPlanner.Task t) { return t.expected().getBlock().getName().getString(); }
+    private void enterAim() { crouchTicks = 0; state = State.AIMING; }
+    private String bName(LayerPlanner.Task t) { return t.expected().getBlock().getName().getString(); }
 
-    private void completeCurrentTask(MinecraftClient client, ClientPlayerEntity player, long now) {
-      BlockPos finished = task.pos();
-      AtbDiagnostics.recordPlaced();
-      planner.clearFail(finished); coop.releaseBlock(finished);
+    private void doneTask(MinecraftClient client, ClientPlayerEntity p, long now) {
+      BlockPos fin = task.pos();
+      AtbDiagnostics.recordPlaced(); planner.clearFail(fin); coop.releaseBlock(fin);
       task = null; plan = null;
-      if (climbAfterPlace && finished.equals(climbTargetPos) && player != null) { climbAfterPlace = false; startClimbingOnto(client, player, finished, now); }
+      if (climbAfterPlace && fin.equals(climbTargetPos) && p != null) { climbAfterPlace = false; startClimb(client, p, fin, now); }
       else state = State.SELECT;
     }
 
-    private void resetTaskWithFail(BlockPos pos) { planner.recordFail(pos); coop.releaseBlock(pos); task = null; plan = null; state = State.SELECT; }
+    private void failTask(BlockPos pos) { planner.recordFail(pos); coop.releaseBlock(pos); task = null; plan = null; state = State.SELECT; }
 
     public LayerPlanner getPlanner() { return planner; }
     public AtbEasyPlace getEasyPlace() { return easyPlace; }
