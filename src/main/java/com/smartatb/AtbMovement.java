@@ -39,19 +39,20 @@ public final class AtbMovement {
     }
     boolean hasDir = AtbEasyPlace.getRequiredPlayerLookDir(t.expected()) != null;
     double allowedReach = hasDir
-      ? Math.max(3.9, Config.get().maxPlaceReach)
-      : Math.max(3.4, Config.get().closePlaceReach);
+      ? Math.max(4.0, Config.get().maxPlaceReach)
+      : Math.max(3.5, Config.get().closePlaceReach);
 
     if (player.getEyePos().squaredDistanceTo(Vec3d.ofCenter(t.pos())) > allowedReach * allowedReach) {
       return false;
     }
     if (t.needsBreak()) return true;
-    return easyPlace.solveLegitPlacement(client.world, player, t.pos(), t.expected(), allowedReach, false).isPresent();
+    boolean requireNatural = hasDir && player.getBlockPos().getSquaredDistance(t.pos()) > 7.5;
+    return easyPlace.solveLegitPlacement(client.world, player, t.pos(), t.expected(), allowedReach, requireNatural).isPresent();
   }
 
   public static boolean isPlayerStopped(ClientPlayerEntity player) {
     Vec3d v = player.getVelocity();
-    return Math.hypot(v.x, v.z) < 0.06;
+    return Math.hypot(v.x, v.z) < 0.055;
   }
 
   public static int skipCurrentPosIndex(List<BlockPos> p, BlockPos feet) {
@@ -70,8 +71,7 @@ public final class AtbMovement {
     if (p == null || pathIdx < 0 || pathIdx >= path.size()) return;
 
     BlockPos node = path.get(pathIdx);
-    double dx = (node.getX() + 0.5) - p.getX();
-    double dz = (node.getZ() + 0.5) - p.getZ();
+    double dx = (node.getX() + 0.5) - p.getX(), dz = (node.getZ() + 0.5) - p.getZ();
     double dist = Math.hypot(dx, dz);
     if (dist < 0.14) { releaseMoveKeys(client); return; }
 
@@ -101,9 +101,9 @@ public final class AtbMovement {
     if (!p.isOnGround() || goingUp || goingDown || now < noSneakUntilMs) {
       client.options.sneakKey.setPressed(false);
     } else {
-      boolean nearVoidDrop = Config.get().safeWalk && isMovingTowardDeepDrop(client, p, dx / dist, dz / dist);
+      boolean nearLedge = Config.get().safeWalk && isMovingTowardAnyLedge(client, p, dx / dist, dz / dist);
       boolean brakeIce = onIce && dist < 1.15;
-      client.options.sneakKey.setPressed(nearVoidDrop || brakeIce);
+      client.options.sneakKey.setPressed(nearLedge || brakeIce);
     }
   }
 
@@ -117,8 +117,7 @@ public final class AtbMovement {
     client.options.sneakKey.setPressed(false);
     releaseSideKeys(client);
 
-    double dx = (blockPos.getX() + 0.5) - p.getX();
-    double dz = (blockPos.getZ() + 0.5) - p.getZ();
+    double dx = (blockPos.getX() + 0.5) - p.getX(), dz = (blockPos.getZ() + 0.5) - p.getZ();
     double dist = Math.hypot(dx, dz);
     float desiredYaw = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0);
     float yawDiff = steerYawSmoothGcd(client, p, desiredYaw, 20.0f);
@@ -133,6 +132,18 @@ public final class AtbMovement {
     } else if (!p.isOnGround() || (now - lastJumpPressMs) > 120L) {
       client.options.jumpKey.setPressed(false);
     }
+  }
+
+  public static void sneakEdgePeek(MinecraftClient client, BlockPos targetPos) {
+    ClientPlayerEntity p = client.player;
+    if (p == null) return;
+    client.options.sneakKey.setPressed(true);
+    client.options.jumpKey.setPressed(false);
+    releaseSideKeys(client);
+    double dx = (targetPos.getX() + 0.5) - p.getX(), dz = (targetPos.getZ() + 0.5) - p.getZ();
+    float yaw = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0);
+    float diff = steerYawSmoothGcd(client, p, yaw, 18.0f);
+    client.options.forwardKey.setPressed(diff < 35.0f);
   }
 
   private static float steerYawSmoothGcd(MinecraftClient client, ClientPlayerEntity p, float desiredYaw, float maxStepDeg) {
@@ -154,17 +165,21 @@ public final class AtbMovement {
     return s.isOf(Blocks.ICE) || s.isOf(Blocks.PACKED_ICE) || s.isOf(Blocks.BLUE_ICE);
   }
 
-  private static boolean isMovingTowardDeepDrop(MinecraftClient c, ClientPlayerEntity p, double dirX, double dirZ) {
+  private static boolean isMovingTowardAnyLedge(MinecraftClient c, ClientPlayerEntity p, double dirX, double dirZ) {
     if (c.world == null) return false;
+    double y1 = p.getY() - 0.25;
+    if (isAirFloor(c, p.getX(), y1, p.getZ())) return true;
+    double rx = -dirZ, rz = dirX;
     double ax = p.getX() + dirX * 0.34, az = p.getZ() + dirZ * 0.34;
-    return isAirFloor(c, ax, p.getY() - 0.25, az) && isAirFloor(c, ax, p.getY() - 1.25, az);
+    return isAirFloor(c, ax, y1, az)
+      || isAirFloor(c, ax + rx * 0.25, y1, az + rz * 0.25)
+      || isAirFloor(c, ax - rx * 0.25, y1, az - rz * 0.25);
   }
 
   public static boolean keepSafeWalk(MinecraftClient c) {
     if (!Config.get().safeWalk || c.player == null || c.world == null || !c.player.isOnGround()) return false;
     if (System.currentTimeMillis() < noSneakUntilMs) return false;
-    double x = c.player.getX(), z = c.player.getZ();
-    return isAirFloor(c, x, c.player.getY() - 0.25, z) && isAirFloor(c, x, c.player.getY() - 1.25, z);
+    return isAirFloor(c, c.player.getX(), c.player.getY() - 0.25, c.player.getZ());
   }
 
   private static boolean isAirFloor(MinecraftClient c, double x, double y, double z) {
