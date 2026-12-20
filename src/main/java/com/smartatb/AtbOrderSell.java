@@ -21,7 +21,8 @@ public final class AtbOrderSell {
   public static final class OrderRestock {
     private enum State { IDLE, SEND_CMD, WAIT_GUI, SCAN_AND_TAKE, WAIT_CLOSE }
 
-    private final Queue> queue = new ArrayDeque<>();
+        private final Queue> queue = new ArrayDeque<>();
+    
     private final Map<Item, Long> itemCooldown = new HashMap<>();
     private State state = State.IDLE;
     private Item curItem = null;
