@@ -31,8 +31,8 @@ public final class AtbCore {
     public boolean showCyanBeam = true;
     public boolean safeWalk = true;
     public boolean verifyServerBlockState = true;
-    public double closePlaceReach = 3.2;
-    public double maxPlaceReach = 4.0;
+    public double closePlaceReach = 3.4;
+    public double maxPlaceReach = 4.2;
     public int buildHotbarSlot = 7;
 
     public boolean easyPlaceEnabled = true;
@@ -68,36 +68,33 @@ public final class AtbCore {
 
   public static final class HumanDelay {
     public enum ActionType {
-      PLACE_BLOCK(125, 245, 172, 30),
-      AIM_SETTLE(45, 115, 72, 16),
-      BREAK_WRONG_BLOCK(140, 285, 200, 38),
-      SWITCH_HOTBAR(85, 195, 132, 24),
-      INVENTORY_SWAP(145, 295, 210, 38),
-      GUI_CLICK(170, 360, 245, 45),
-      GUI_OPEN_WAIT(350, 710, 500, 85),
-      GUI_CLOSE_WAIT(230, 500, 350, 65),
-      CHAT_COMMAND(400, 830, 580, 100),
-      ROTATE_RETARGET(50, 135, 85, 18),
-      PATH_STEP_TURN(55, 135, 88, 18),
-      SNEAK_TOGGLE(55, 135, 88, 18),
-      JUMP_ACTION(110, 225, 155, 26),
-      EAT_REACT(130, 265, 188, 34),
+      PLACE_BLOCK(125, 240, 170, 28),
+      AIM_SETTLE(45, 110, 70, 15),
+      BREAK_WRONG_BLOCK(140, 280, 198, 36),
+      SWITCH_HOTBAR(80, 185, 125, 22),
+      INVENTORY_SWAP(140, 285, 200, 36),
+      GUI_CLICK(165, 355, 240, 44),
+      GUI_OPEN_WAIT(350, 700, 500, 82),
+      GUI_CLOSE_WAIT(230, 490, 345, 62),
+      CHAT_COMMAND(400, 820, 575, 98),
+      ROTATE_RETARGET(45, 125, 78, 16),
+      PATH_STEP_TURN(50, 130, 84, 16),
+      SNEAK_TOGGLE(50, 125, 82, 16),
+      JUMP_ACTION(110, 220, 152, 24),
+      EAT_REACT(130, 260, 185, 32),
       COOP_SYNC_POLL(210, 390, 290, 42);
 
       final long minMs, maxMs;
       final double meanMs, stdDevMs;
 
       ActionType(long minMs, long maxMs, double meanMs, double stdDevMs) {
-        this.minMs = minMs;
-        this.maxMs = maxMs;
-        this.meanMs = meanMs;
-        this.stdDevMs = stdDevMs;
+        this.minMs = minMs; this.maxMs = maxMs; this.meanMs = meanMs; this.stdDevMs = stdDevMs;
       }
     }
 
     private final Map<ActionType, Long> nextAllowedTime = new EnumMap<>(ActionType.class);
     private int actionsSincePause = 0;
-    private int nextPauseThreshold = randomBetween(32, 64);
+    private int nextPauseThreshold = randomBetween(34, 68);
     private long globalPauseUntil = 0L;
 
     public boolean canAct(ActionType type) {
@@ -109,17 +106,14 @@ public final class AtbCore {
     public void markActed(ActionType type) {
       long now = System.currentTimeMillis();
       long delay = sampleGaussian(type.minMs, type.maxMs, type.meanMs, type.stdDevMs);
-      double jitter = 1.0 + ThreadLocalRandom.current().nextDouble(-0.09, 0.15);
-      long finalDelay = Math.max(type.minMs, Math.round(delay * jitter));
-      nextAllowedTime.put(type, now + finalDelay);
+      double jitter = 1.0 + ThreadLocalRandom.current().nextDouble(-0.09, 0.14);
+      nextAllowedTime.put(type, now + Math.max(type.minMs, Math.round(delay * jitter)));
 
       if (type == ActionType.PLACE_BLOCK || type == ActionType.BREAK_WRONG_BLOCK || type == ActionType.GUI_CLICK) {
-        actionsSincePause++;
-        if (actionsSincePause >= nextPauseThreshold) {
+        if (++actionsSincePause >= nextPauseThreshold) {
           actionsSincePause = 0;
-          nextPauseThreshold = randomBetween(32, 64);
-          long microPause = sampleGaussian(800, 2200, 1380, 350);
-          globalPauseUntil = Math.max(globalPauseUntil, now + microPause);
+          nextPauseThreshold = randomBetween(34, 68);
+          globalPauseUntil = Math.max(globalPauseUntil, now + sampleGaussian(780, 2100, 1320, 320));
         }
       }
     }
@@ -163,11 +157,11 @@ public final class AtbCore {
     }
 
     public void aimAngles(ClientPlayerEntity player, float desiredYaw, float desiredPitch, HumanDelay delayEngine) {
-      desiredPitch = MathHelper.clamp(desiredPitch, -89.2f, 89.2f);
+      desiredPitch = MathHelper.clamp(desiredPitch, -89.4f, 89.4f);
       float deltaYaw = MathHelper.wrapDegrees(desiredYaw - player.getYaw());
       float deltaPitch = desiredPitch - player.getPitch();
       float angularDist = (float) Math.hypot(deltaYaw, deltaPitch);
-      if (angularDist < 1.1f) { active = false; return; }
+      if (angularDist < 0.35f) { active = false; return; }
 
       this.startYaw = player.getYaw();
       this.startPitch = player.getPitch();
@@ -175,14 +169,14 @@ public final class AtbCore {
       this.targetPitch = desiredPitch;
 
       ThreadLocalRandom rng = ThreadLocalRandom.current();
-      float curveBias = (float) rng.nextDouble(-0.18, 0.18) * angularDist;
-      this.ctrlYaw = startYaw + deltaYaw * (float) rng.nextDouble(0.38, 0.62) + curveBias * 0.28f;
+      float curveBias = (float) rng.nextDouble(-0.15, 0.15) * angularDist;
+      this.ctrlYaw = startYaw + deltaYaw * (float) rng.nextDouble(0.40, 0.60) + curveBias * 0.25f;
       this.ctrlPitch = MathHelper.clamp(
-        startPitch + deltaPitch * (float) rng.nextDouble(0.38, 0.62) + curveBias * 0.16f, -89.2f, 89.2f
+        startPitch + deltaPitch * (float) rng.nextDouble(0.40, 0.60) + curveBias * 0.15f, -89.4f, 89.4f
       );
 
-      long baseMs = Math.round(95 + angularDist * rng.nextDouble(1.5, 2.5));
-      this.animDurationMs = HumanDelay.sampleGaussian(Math.max(80, baseMs - 35), Math.min(500, baseMs + 80), baseMs, 28.0);
+      long baseMs = Math.round(75 + angularDist * rng.nextDouble(1.3, 2.2));
+      this.animDurationMs = HumanDelay.sampleGaussian(Math.max(65, baseMs - 30), Math.min(440, baseMs + 70), baseMs, 24.0);
       this.animStartMs = System.currentTimeMillis();
       this.active = true;
       delayEngine.markActed(HumanDelay.ActionType.ROTATE_RETARGET);
@@ -199,10 +193,10 @@ public final class AtbCore {
 
       double sens = client.options.getMouseSensitivity().getValue();
       double f = sens * 0.6 + 0.2;
-      double gcd = f * f * f * 1.2;
+      double gcd = Math.max(0.01, f * f * f * 1.2);
 
-      float rawDy = MathHelper.clamp(desiredYaw - client.player.getYaw(), -26.0f, 26.0f);
-      float rawDp = MathHelper.clamp(desiredPitch - client.player.getPitch(), -20.0f, 20.0f);
+      float rawDy = MathHelper.clamp(MathHelper.wrapDegrees(desiredYaw - client.player.getYaw()), -28.0f, 28.0f);
+      float rawDp = MathHelper.clamp(desiredPitch - client.player.getPitch(), -22.0f, 22.0f);
 
       float snappedYaw = (float) (Math.round(rawDy / gcd) * gcd);
       float snappedPitch = (float) (Math.round(rawDp / gcd) * gcd);
@@ -210,8 +204,9 @@ public final class AtbCore {
       client.player.setYaw(client.player.getYaw() + snappedYaw);
       client.player.setPitch(MathHelper.clamp(client.player.getPitch() + snappedPitch, -90.0f, 90.0f));
 
-      if (t >= 1.0f && Math.abs(targetYaw - client.player.getYaw()) < 1.6f
-        && Math.abs(targetPitch - client.player.getPitch()) < 1.6f) {
+      float remYaw = Math.abs(MathHelper.wrapDegrees(targetYaw - client.player.getYaw()));
+      float remPitch = Math.abs(targetPitch - client.player.getPitch());
+      if (t >= 1.0f && ((remYaw < 0.8f && remPitch < 0.8f) || elapsed > animDurationMs + 220L)) {
         active = false;
       }
     }
@@ -257,9 +252,7 @@ public final class AtbCore {
       return empty;
     }
 
-    public static boolean hasItemAnywhere(PlayerInventory inv, Item target) {
-      return countItem(inv, target) > 0;
-    }
+    public static boolean hasItemAnywhere(PlayerInventory inv, Item target) { return countItem(inv, target) > 0; }
 
     public static boolean ensureItemInMainHand(MinecraftClient client, Item target, int preferredHotbarSlot, HumanDelay delay) {
       ClientPlayerEntity player = client.player;
@@ -267,7 +260,6 @@ public final class AtbCore {
       if (player.getMainHandStack().isOf(target)) { swapFailStreak = 0; return true; }
 
       PlayerInventory inv = player.getInventory();
-
       for (int i = 0; i < 9; i++) {
         if (inv.getStack(i).isOf(target)) {
           if (!delay.canAct(HumanDelay.ActionType.SWITCH_HOTBAR)) return false;
@@ -286,8 +278,7 @@ public final class AtbCore {
         ItemStack st = player.playerScreenHandler.getSlot(i).getStack();
         if (!st.isEmpty() && st.isOf(target)) { handlerSlot = i; break; }
       }
-      if (handlerSlot == -1) return false;
-      if (!delay.canAct(HumanDelay.ActionType.INVENTORY_SWAP)) return false;
+      if (handlerSlot == -1 || !delay.canAct(HumanDelay.ActionType.INVENTORY_SWAP)) return false;
 
       if (!player.playerScreenHandler.getCursorStack().isEmpty()) {
         for (int i = 9; i < 45 && i < player.playerScreenHandler.slots.size(); i++) {
@@ -302,22 +293,17 @@ public final class AtbCore {
 
       int syncId = player.playerScreenHandler.syncId;
       int emptyHotbar = findEmptyHotbarSlot(inv);
-
       if (emptyHotbar != -1) {
         client.interactionManager.clickSlot(syncId, handlerSlot, 0, SlotActionType.QUICK_MOVE, player);
         delay.markActed(HumanDelay.ActionType.INVENTORY_SWAP);
         for (int i = 0; i < 9; i++) {
-          if (inv.getStack(i).isOf(target)) {
-            setSelectedSlot(inv, i);
-            return true;
-          }
+          if (inv.getStack(i).isOf(target)) { setSelectedSlot(inv, i); return true; }
         }
         return false;
       }
 
       int dest = pickSafeHotbarSlot(inv, preferredHotbarSlot, target);
       int destHandlerSlot = 36 + dest;
-
       if (swapFailStreak < 2) {
         client.interactionManager.clickSlot(syncId, handlerSlot, dest, SlotActionType.SWAP, player);
         swapFailStreak++;
@@ -333,9 +319,7 @@ public final class AtbCore {
     }
 
     private static int findEmptyHotbarSlot(PlayerInventory inv) {
-      for (int i = 0; i < 9; i++) {
-        if (inv.getStack(i).isEmpty()) return i;
-      }
+      for (int i = 0; i < 9; i++) if (inv.getStack(i).isEmpty()) return i;
       return -1;
     }
 
