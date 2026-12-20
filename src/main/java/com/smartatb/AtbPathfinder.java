@@ -6,6 +6,7 @@ import net.minecraft.block.Blocks;
 import net.minecraft.client.network.ClientPlayerEntity;
 import net.minecraft.client.world.ClientWorld;
 import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Direction;
 
 import java.util.*;
 
@@ -17,14 +18,29 @@ public final class AtbPathfinder {
     ClientWorld world, ClientPlayerEntity player, BlockPos start, BlockPos target,
     BlockState expectedState, int buildLayerY, CoopSync coop
   ) {
+    Direction reqLook = expectedState != null ? AtbEasyPlace.getRequiredPlayerLookDir(expectedState) : null;
     boolean startOnTop = start.getY() >= buildLayerY + 1;
-    int lockedMinY = startOnTop ? (buildLayerY + 1) : Math.min(start.getY(), buildLayerY);
-    return searchPath(world, player, start, target, expectedState, lockedMinY, buildLayerY, coop);
+
+    if (reqLook == null) {
+      int minY = startOnTop ? (buildLayerY + 1) : Math.min(start.getY(), buildLayerY);
+      return searchPath(world, player, start, target, expectedState, minY, buildLayerY, coop, false);
+    }
+
+    if (startOnTop && reqLook != Direction.UP) {
+      List<BlockPos> onTop = searchPath(world, player, start, target, expectedState, buildLayerY + 1, buildLayerY, coop, true);
+      if (!onTop.isEmpty()) return onTop;
+    }
+
+    int floorMinY = (reqLook == Direction.UP) ? (target.getY() - 2) : Math.min(start.getY(), buildLayerY);
+    List<BlockPos> legitFloor = searchPath(world, player, start, target, expectedState, floorMinY, buildLayerY, coop, true);
+    if (!legitFloor.isEmpty()) return legitFloor;
+
+    return List.of();
   }
 
   private List<BlockPos> searchPath(
     ClientWorld world, ClientPlayerEntity player, BlockPos start, BlockPos target,
-    BlockState expectedState, int minAllowedY, int buildLayerY, CoopSync coop
+    BlockState expectedState, int minAllowedY, int buildLayerY, CoopSync coop, boolean requireNaturalHit
   ) {
     PriorityQueue<Node> open = new PriorityQueue<>(Comparator.comparingDouble(Node::f));
     Map<BlockPos, Double> bestG = new HashMap<>();
@@ -62,7 +78,7 @@ public final class AtbPathfinder {
       for (BlockPos nxt : neighbors(world, cur.pos, minAllowedY)) {
         if (nxt.equals(target) || nxt.up().equals(target)) continue;
         double cost = Math.sqrt(cur.pos.getSquaredDistance(nxt));
-        if (nxt.getY() < buildLayerY + 1) cost += 6.0;
+        if (nxt.getY() < buildLayerY + 1) cost += (hasDir ? 1.5 : 6.0);
         if (isSlipperyIce(world, nxt.down())) cost += 1.2;
         if (coop != null && coop.isEnabled()) cost += coop.getAvoidancePenalty(nxt);
 
@@ -73,6 +89,7 @@ public final class AtbPathfinder {
         }
       }
     }
+    if (requireNaturalHit) return List.of();
     if (bestAnyInReach != null) return smoothPath(world, rebuild(bestAnyInReach));
     return closestOverall != startNode ? smoothPath(world, rebuild(closestOverall)) : List.of();
   }
@@ -157,8 +174,10 @@ public final class AtbPathfinder {
       if (flat.getY() >= minAllowedY && canStand(w, flat)) { list.add(flat); continue; }
       BlockPos up = p.add(dx, 1, dz);
       if (up.getY() >= minAllowedY && isPassable(w, p.up(2)) && canStand(w, up)) { list.add(up); continue; }
-      BlockPos dn = p.add(dx, -1, dz);
-      if (dn.getY() >= minAllowedY && isPassable(w, p.add(dx, 0, dz)) && canStand(w, dn)) list.add(dn);
+      for (int drop = 1; drop <= 2; drop++) {
+        BlockPos dn = p.add(dx, -drop, dz);
+        if (dn.getY() >= minAllowedY && isPassable(w, p.add(dx, 0, dz)) && canStand(w, dn)) { list.add(dn); break; }
+      }
     }
     return list;
   }
