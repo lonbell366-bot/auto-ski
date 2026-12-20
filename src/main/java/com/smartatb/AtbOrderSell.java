@@ -21,8 +21,7 @@ public final class AtbOrderSell {
   public static final class OrderRestock {
     private enum State { IDLE, SEND_CMD, WAIT_GUI, SCAN_AND_TAKE, WAIT_CLOSE }
 
-        private final Queue> queue = new ArrayDeque<>();
-    
+    private final Map<Item, Integer> queue = new LinkedHashMap<>();
     private final Map<Item, Long> itemCooldown = new HashMap<>();
     private State state = State.IDLE;
     private Item curItem = null;
@@ -48,9 +47,9 @@ public final class AtbOrderSell {
       if (isActive() || missingByItem.isEmpty()) return false;
       long now = System.currentTimeMillis();
       queue.clear();
-      for (Map.Entry<Item, Integer> e : missingByItem.entrySet()) {
+      for (var e : missingByItem.entrySet()) {
         if (e.getKey() != Items.AIR && e.getValue() > 0 && itemCooldown.getOrDefault(e.getKey(), 0L) <= now) {
-          queue.add(e);
+          queue.put(e.getKey(), e.getValue());
         }
       }
       if (queue.isEmpty()) return false;
@@ -91,7 +90,7 @@ public final class AtbOrderSell {
             return;
           }
           if (!delay.canAct(HumanDelay.ActionType.CHAT_COMMAND)) return;
-          if (client.currentScreen instanceof HandledScreen<?>) closeScreen(client);
+          if (client.currentScreen instanceof HandledScreen) closeScreen(client);
           String cmd = Config.get().orderCommand.trim();
           if (cmd.startsWith("/")) cmd = cmd.substring(1);
           p.networkHandler.sendChatCommand(cmd);
@@ -104,13 +103,13 @@ public final class AtbOrderSell {
         }
 
         case WAIT_GUI -> {
-          if (!(client.currentScreen instanceof HandledScreen<?>)) return;
+          if (!(client.currentScreen instanceof HandledScreen)) return;
           if (!delay.canAct(HumanDelay.ActionType.GUI_OPEN_WAIT)) return;
           transition(State.SCAN_AND_TAKE);
         }
 
         case SCAN_AND_TAKE -> {
-          if (!(client.currentScreen instanceof HandledScreen<?> screen)) {
+          if (!(client.currentScreen instanceof HandledScreen screen)) {
             if (!advanceNextItem(p)) state = State.IDLE;
             return;
           }
@@ -203,8 +202,10 @@ public final class AtbOrderSell {
     }
 
     private boolean advanceNextItem(ClientPlayerEntity p) {
-      Map.Entry<Item, Integer> next = queue.poll();
-      if (next == null) { curItem = null; state = State.IDLE; return false; }
+      if (queue.isEmpty()) { curItem = null; state = State.IDLE; return false; }
+      var it = queue.entrySet().iterator();
+      var next = it.next();
+      it.remove();
       curItem = next.getKey();
       curWantAdd = next.getValue();
       curTargetTotal = (p != null) ? (InvHelper.countItem(p.getInventory(), curItem) + curWantAdd) : 0;
@@ -230,7 +231,7 @@ public final class AtbOrderSell {
     }
 
     private void closeScreen(MinecraftClient c) {
-      if (c != null && c.player != null && c.currentScreen instanceof HandledScreen<?>) {
+      if (c != null && c.player != null && c.currentScreen instanceof HandledScreen) {
         c.player.closeHandledScreen();
       }
     }
@@ -254,7 +255,7 @@ public final class AtbOrderSell {
     public void start() { transition(State.SEND_SELL); }
 
     public void abort(MinecraftClient c) {
-      if (c != null && c.player != null && c.currentScreen instanceof HandledScreen<?>) c.player.closeHandledScreen();
+      if (c != null && c.player != null && c.currentScreen instanceof HandledScreen) c.player.closeHandledScreen();
       state = State.IDLE;
     }
 
@@ -274,12 +275,12 @@ public final class AtbOrderSell {
           transition(State.WAIT_OPEN);
         }
         case WAIT_OPEN -> {
-          if (!(client.currentScreen instanceof HandledScreen<?>)) return;
+          if (!(client.currentScreen instanceof HandledScreen)) return;
           if (!delay.canAct(HumanDelay.ActionType.GUI_OPEN_WAIT)) return;
           transition(State.MOVE_BUCKETS);
         }
         case MOVE_BUCKETS -> {
-          if (!(client.currentScreen instanceof HandledScreen<?> screen)) { state = State.IDLE; return; }
+          if (!(client.currentScreen instanceof HandledScreen screen)) { state = State.IDLE; return; }
           if (!delay.canAct(HumanDelay.ActionType.GUI_CLICK)) return;
           ScreenHandler h = screen.getScreenHandler();
           int invStart = Math.max(0, h.slots.size() - 36);
@@ -298,7 +299,7 @@ public final class AtbOrderSell {
         }
         case WAIT_CLOSE -> {
           if (!delay.canAct(HumanDelay.ActionType.GUI_CLOSE_WAIT)) return;
-          if (client.currentScreen instanceof HandledScreen<?>) p.closeHandledScreen();
+          if (client.currentScreen instanceof HandledScreen) p.closeHandledScreen();
           state = State.IDLE;
         }
         case IDLE -> {}
