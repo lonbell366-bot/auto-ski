@@ -119,13 +119,30 @@ public final class AtbWorld {
 
     private void handleSelect(MinecraftClient c, ClientPlayerEntity p, long now) {
       int y = planner.getCurrentY();
-      if (Config.get().autoOrderRestockEnabled && InvHelper.countEmptySlots(p.getInventory()) > Config.get().orderMinFreeSlotsToKeep
-        && planner.isNearestUnfinishedMissingMaterial(c.world, p.getBlockPos(), p.getInventory(), coop)) {
-        Map<Item, Integer> m = planner.computeMissingForCurrentLayer(c.world, p.getInventory(), coop);
-        if (!m.isEmpty() && orderRestock.startRestockForLayer(m)) { AtbMovement.stopMove(c, true); status = "Lay do /order (" + m.size() + " loai)"; return; }
+
+      Item nearestMiss = planner.findNearestMissingItem(c.world, p.getBlockPos(), p.getInventory(), coop);
+      if (Config.get().autoOrderRestockEnabled && nearestMiss != null && !orderRestock.isOnCooldown(nearestMiss)
+        && InvHelper.countEmptySlots(p.getInventory()) > Config.get().orderMinFreeSlotsToKeep) {
+        Map<Item, Integer> m = planner.computeMissingForCurrentLayer(c.world, p.getBlockPos(), p.getInventory(), coop);
+        if (!m.isEmpty() && orderRestock.startRestockForLayer(m)) { AtbMovement.stopMove(c, true); status = "Lay /order: " + nearestMiss.getName().getString(); return; }
       }
 
-      if (Config.get().cornerStepUpPerLayer && p.getBlockPos().getY() <= y && now >= climbRetryMs) {
+      Optional<LayerPlanner.Task> next = planner.selectNext(c, p, coop, easyPlace);
+      if (next.isEmpty()) {
+        AtbMovement.stopMove(c, true);
+        Map<Item, Integer> m = planner.computeMissingForCurrentLayer(c.world, p.getBlockPos(), p.getInventory(), coop);
+        if (!m.isEmpty()) {
+          if (Config.get().autoOrderRestockEnabled && orderRestock.startRestockForLayer(m)) { status = "Thieu " + m.size() + " loai -> /order"; return; }
+          AtbDiagnostics.reportMissingMaterials(m, y, p.getBlockPos()); status = "Thieu vat lieu tang Y=" + y; return;
+        }
+        status = "Hoan thanh / Cho tang Y=" + y; return;
+      }
+
+      LayerPlanner.Task t = next.get();
+      boolean isDir = AtbEasyPlace.getRequiredPlayerLookDir(t.expected()) != null;
+
+      if (Config.get().cornerStepUpPerLayer && now >= climbRetryMs
+        && (p.getBlockPos().getY() < y || (!isDir && p.getBlockPos().getY() <= y))) {
         Optional<BlockPos> near = planner.findNearestPlacedStandBlock(c.world, p.getBlockPos(), coop);
         if (near.isPresent() && near.get().getSquaredDistance(p.getBlockPos()) <= 144.0) { startClimb(c, p, near.get(), now); return; }
         Optional<LayerPlanner.Task> st = planner.findNearestStepUpTask(c.world, p.getBlockPos(), p.getInventory(), coop);
@@ -133,21 +150,6 @@ public final class AtbWorld {
       }
 
       climbAfterPlace = false;
-      Optional<LayerPlanner.Task> next = planner.selectNext(c, p, coop, easyPlace);
-      if (next.isEmpty()) {
-        AtbMovement.stopMove(c, true);
-        Map<Item, Integer> m = planner.computeMissingForCurrentLayer(c.world, p.getInventory(), coop);
-        if (!m.isEmpty()) {
-          if (Config.get().autoOrderRestockEnabled && orderRestock.startRestockForLayer(m)) { status = "Thieu " + m.size() + " loai -> /order"; return; }
-          AtbDiagnostics.reportMissingMaterials(m, y, p.getBlockPos()); status = "Thieu vat lieu tang Y=" + y; return;
-        }
-        status = "Hoan thanh / Cho tang Y=" + y; return;
-      }
-      LayerPlanner.Task t = next.get();
-      if (!Config.get().allowSpoofFacing && AtbEasyPlace.getRequiredPlayerLookDir(t.expected()) == Direction.UP && p.getBlockPos().getY() >= t.pos().getY()) {
-        AtbDiagnostics.warn("OBSER_UP_KHO", "Observer facing=UP khong dat duoc tu tren xuong tren GrimAC", t.pos());
-        planner.defer(t.pos(), 25_000L); return;
-      }
       if (AtbMovement.entityBlocking(c, t.pos())) { planner.defer(t.pos(), 1800L); return; }
       if (coop.isEnabled() && !coop.claimBlock(t.pos())) return;
       startTask(c, p, t, now);
@@ -306,7 +308,9 @@ public final class AtbWorld {
       moveChkMs = now; lastX = p.getX(); lastZ = p.getZ();
       if (path.isEmpty() || pathIdx >= path.size()) {
         if (p.getBlockPos().getY() == t.pos().getY() + 1 && p.getBlockPos().getSquaredDistance(t.pos()) <= 4.5) { peekMs = now; state = State.EDGE_PEEK; return; }
-        AtbDiagnostics.warn("KHONG_DUONG", "Khong tim duoc duong toi " + bName(t), t.pos()); failTask(t.pos());
+        AtbDiagnostics.warn("KHONG_DUONG", "Khong co cho dung dat legit: " + bName(t), t.pos());
+        planner.defer(t.pos(), 12_000L);
+        coop.releaseBlock(t.pos()); task = null; state = State.SELECT;
       } else state = State.WALKING;
     }
 
