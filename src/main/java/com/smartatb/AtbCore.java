@@ -6,7 +6,6 @@ import net.minecraft.entity.player.PlayerInventory;
 import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
-import net.minecraft.screen.slot.SlotActionType;
 import net.minecraft.util.hit.BlockHitResult;
 import net.minecraft.util.hit.HitResult;
 import net.minecraft.util.math.BlockPos;
@@ -31,6 +30,7 @@ public final class AtbCore {
     public boolean showCyanBeam = true;
     public boolean safeWalk = true;
     public boolean verifyServerBlockState = true;
+    public boolean allowSpoofFacing = false;
     public double closePlaceReach = 3.4;
     public double maxPlaceReach = 4.2;
     public int buildHotbarSlot = 7;
@@ -68,7 +68,7 @@ public final class AtbCore {
 
   public static final class HumanDelay {
     public enum ActionType {
-      PLACE_BLOCK(125, 240, 170, 28),
+      PLACE_BLOCK(130, 245, 175, 28),
       AIM_SETTLE(45, 110, 70, 15),
       BREAK_WRONG_BLOCK(140, 280, 198, 36),
       SWITCH_HOTBAR(80, 185, 125, 22),
@@ -206,7 +206,7 @@ public final class AtbCore {
 
       float remYaw = Math.abs(MathHelper.wrapDegrees(targetYaw - client.player.getYaw()));
       float remPitch = Math.abs(targetPitch - client.player.getPitch());
-      if (t >= 1.0f && ((remYaw <= gcd + 0.35f && remPitch <= gcd + 0.35f) || elapsed > animDurationMs + 180L)) {
+      if (t >= 1.0f && ((remYaw <= gcd + 0.25f && remPitch <= gcd + 0.25f) || elapsed > animDurationMs + 180L)) {
         active = false;
       }
     }
@@ -231,8 +231,6 @@ public final class AtbCore {
   }
 
   public static final class InvHelper {
-    private static int swapFailStreak = 0;
-
     public static int getSelectedSlot(PlayerInventory inv) { return inv.getSelectedSlot(); }
     public static void setSelectedSlot(PlayerInventory inv, int slot) { inv.setSelectedSlot(slot); }
 
@@ -254,10 +252,16 @@ public final class AtbCore {
 
     public static boolean hasItemAnywhere(PlayerInventory inv, Item target) { return countItem(inv, target) > 0; }
 
+    public static boolean hasItemInHotbar(PlayerInventory inv, Item target) {
+      if (target == null || target == Items.AIR) return false;
+      for (int i = 0; i < 9; i++) if (inv.getStack(i).isOf(target)) return true;
+      return false;
+    }
+
     public static boolean ensureItemInMainHand(MinecraftClient client, Item target, int preferredHotbarSlot, HumanDelay delay) {
       ClientPlayerEntity player = client.player;
-      if (player == null || client.interactionManager == null || target == null || target == Items.AIR) return false;
-      if (player.getMainHandStack().isOf(target)) { swapFailStreak = 0; return true; }
+      if (player == null || target == null || target == Items.AIR) return false;
+      if (player.getMainHandStack().isOf(target)) return true;
 
       PlayerInventory inv = player.getInventory();
       for (int i = 0; i < 9; i++) {
@@ -265,77 +269,10 @@ public final class AtbCore {
           if (!delay.canAct(HumanDelay.ActionType.SWITCH_HOTBAR)) return false;
           setSelectedSlot(inv, i);
           delay.markActed(HumanDelay.ActionType.SWITCH_HOTBAR);
-          swapFailStreak = 0;
           return true;
         }
       }
-
-      if (player.currentScreenHandler != player.playerScreenHandler) return false;
-
-      int handlerSlot = -1;
-      int maxSlot = Math.min(36, player.playerScreenHandler.slots.size());
-      for (int i = 9; i < maxSlot; i++) {
-        ItemStack st = player.playerScreenHandler.getSlot(i).getStack();
-        if (!st.isEmpty() && st.isOf(target)) { handlerSlot = i; break; }
-      }
-      if (handlerSlot == -1 || !delay.canAct(HumanDelay.ActionType.INVENTORY_SWAP)) return false;
-
-      if (!player.playerScreenHandler.getCursorStack().isEmpty()) {
-        for (int i = 9; i < 45 && i < player.playerScreenHandler.slots.size(); i++) {
-          if (player.playerScreenHandler.getSlot(i).getStack().isEmpty()) {
-            client.interactionManager.clickSlot(player.playerScreenHandler.syncId, i, 0, SlotActionType.PICKUP, player);
-            delay.markActed(HumanDelay.ActionType.INVENTORY_SWAP);
-            return false;
-          }
-        }
-        return false;
-      }
-
-      int syncId = player.playerScreenHandler.syncId;
-      int emptyHotbar = findEmptyHotbarSlot(inv);
-      if (emptyHotbar != -1) {
-        client.interactionManager.clickSlot(syncId, handlerSlot, 0, SlotActionType.QUICK_MOVE, player);
-        delay.markActed(HumanDelay.ActionType.INVENTORY_SWAP);
-        for (int i = 0; i < 9; i++) {
-          if (inv.getStack(i).isOf(target)) { setSelectedSlot(inv, i); return true; }
-        }
-        return false;
-      }
-
-      int dest = pickSafeHotbarSlot(inv, preferredHotbarSlot, target);
-      int destHandlerSlot = 36 + dest;
-      if (swapFailStreak < 2) {
-        client.interactionManager.clickSlot(syncId, handlerSlot, dest, SlotActionType.SWAP, player);
-        swapFailStreak++;
-      } else {
-        client.interactionManager.clickSlot(syncId, handlerSlot, 0, SlotActionType.PICKUP, player);
-        client.interactionManager.clickSlot(syncId, destHandlerSlot, 0, SlotActionType.PICKUP, player);
-        client.interactionManager.clickSlot(syncId, handlerSlot, 0, SlotActionType.PICKUP, player);
-        swapFailStreak = 0;
-      }
-      delay.markActed(HumanDelay.ActionType.INVENTORY_SWAP);
-      setSelectedSlot(inv, dest);
-      return player.getMainHandStack().isOf(target);
-    }
-
-    private static int findEmptyHotbarSlot(PlayerInventory inv) {
-      for (int i = 0; i < 9; i++) if (inv.getStack(i).isEmpty()) return i;
-      return -1;
-    }
-
-    private static int pickSafeHotbarSlot(PlayerInventory inv, int preferred, Item incoming) {
-      int empty = findEmptyHotbarSlot(inv);
-      if (empty != -1) return empty;
-      int clamped = Math.max(0, Math.min(8, preferred));
-      if (isSafeSlot(inv.getStack(clamped), incoming)) return clamped;
-      for (int i = 8; i >= 0; i--) if (isSafeSlot(inv.getStack(i), incoming)) return i;
-      return clamped;
-    }
-
-    private static boolean isSafeSlot(ItemStack s, Item incoming) {
-      if (s.isEmpty() || s.isOf(incoming)) return true;
-      if (s.isOf(Items.COOKED_BEEF) || s.isOf(Items.TOTEM_OF_UNDYING) || s.isOf(Items.WATER_BUCKET)) return false;
-      return s.getMaxDamage() == 0;
+      return false;
     }
   }
 }
