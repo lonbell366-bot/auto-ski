@@ -41,9 +41,7 @@ public final class AtbSchem {
   }
 
   public static final class SchematicLoader {
-    public static SchematicModel load(Path file) throws IOException {
-      return AtbSchemParser.load(file);
-    }
+    public static SchematicModel load(Path file) throws IOException { return AtbSchemParser.load(file); }
   }
 
   public static final class LayerPlanner {
@@ -128,8 +126,11 @@ public final class AtbSchem {
       return Optional.ofNullable(best);
     }
 
-    public Map<Item, Integer> computeMissingForCurrentLayer(ClientWorld world, PlayerInventory inv, CoopSync coop) {
+    public Map<Item, Integer> computeMissingForCurrentLayer(ClientWorld world, BlockPos playerPos, PlayerInventory inv, CoopSync coop) {
       Map<Item, Integer> req = new LinkedHashMap<>();
+      Item nearestItem = findNearestMissingItem(world, playerPos, inv, coop);
+      if (nearestItem != null) req.put(nearestItem, 0);
+
       for (BlockPos pos : layers.getOrDefault(currentY, List.of())) {
         if (coop != null && coop.isEnabled() && !coop.isInMySector(pos)) continue;
         BlockState exp = map.get(pos), act = world.getBlockState(pos);
@@ -145,7 +146,7 @@ public final class AtbSchem {
       return missing;
     }
 
-    public boolean isNearestUnfinishedMissingMaterial(ClientWorld world, BlockPos playerPos, PlayerInventory inv, CoopSync coop) {
+    public Item findNearestMissingItem(ClientWorld world, BlockPos playerPos, PlayerInventory inv, CoopSync coop) {
       BlockPos nearest = null; double bestD2 = Double.MAX_VALUE;
       for (BlockPos pos : layers.getOrDefault(currentY, List.of())) {
         if (coop != null && coop.isEnabled() && !coop.isInMySector(pos)) continue;
@@ -154,9 +155,9 @@ public final class AtbSchem {
         double d2 = pos.getSquaredDistance(playerPos);
         if (d2 < bestD2) { bestD2 = d2; nearest = pos; }
       }
-      if (nearest == null) return false;
+      if (nearest == null) return null;
       Item need = getRequiredItem(map.get(nearest), world.getBlockState(nearest));
-      return need != Items.AIR && !InvHelper.hasItemAnywhere(inv, need);
+      return (need != Items.AIR && !InvHelper.hasItemAnywhere(inv, need)) ? need : null;
     }
 
     public Optional<Task> selectNext(MinecraftClient client, ClientPlayerEntity player, CoopSync coop, AtbEasyPlace easyPlace) {
@@ -205,18 +206,10 @@ public final class AtbSchem {
     private double scoreWalkTask(ClientWorld world, Task t, BlockPos playerPos, CoopSync coop) {
       double d = Math.sqrt(t.pos.getSquaredDistance(playerPos));
       double sec = (coop != null && coop.isEnabled() && !coop.isInMySector(t.pos)) ? 24.0 : 0.0;
-      double fails = failCounts.getOrDefault(t.pos, 0) * 2.0;
-      double dirBonus = 0.0;
+      double fails = failCounts.getOrDefault(t.pos, 0) * 2.5;
       Direction reqLook = AtbEasyPlace.getRequiredPlayerLookDir(t.expected);
-      if (reqLook != null && reqLook.getAxis().isHorizontal()) {
-        BlockPos back = t.pos.offset(reqLook.getOpposite());
-        boolean backEmpty = world.getBlockState(back).isAir() || world.getBlockState(back).isReplaceable();
-        BlockPos left = t.pos.offset(reqLook.rotateYCounterclockwise());
-        BlockPos right = t.pos.offset(reqLook.rotateYClockwise());
-        boolean hasSideAnchor = !world.getBlockState(left).isAir() || !world.getBlockState(right).isAir();
-        dirBonus = (backEmpty || hasSideAnchor) ? -1.2 : 3.5;
-      }
-      return d + sec + fails + dirBonus;
+      double dirPen = (reqLook == null) ? -0.8 : (reqLook == Direction.UP ? 5.0 : 0.5);
+      return d + sec + fails + dirPen;
     }
 
     private boolean hasAnySupportNeighbor(ClientWorld world, BlockPos pos) {
