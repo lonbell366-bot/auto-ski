@@ -26,7 +26,7 @@ import java.util.List;
 public final class AtbMovement {
 
   private static long noSneakUntilMs = 0L;
-  private static long lastJumpPressMs = 0L;
+  private static int jumpHoldTicks = 0;
 
   private AtbMovement() {}
 
@@ -83,6 +83,8 @@ public final class AtbMovement {
   ) {
     ClientPlayerEntity p = client.player;
     if (p == null || pathIdx < 0 || pathIdx >= path.size()) return;
+    rotator.cancel();
+    client.options.sprintKey.setPressed(false);
 
     BlockPos node = path.get(pathIdx);
     double dx = (node.getX() + 0.5) - p.getX(), dz = (node.getZ() + 0.5) - p.getZ();
@@ -90,10 +92,10 @@ public final class AtbMovement {
     if (dist < 0.14) { releaseMoveKeys(client); return; }
 
     float desiredYaw = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0);
-    float yawDiff = steerYawSmoothGcd(client, p, desiredYaw, 18.0f);
+    float yawDiff = steerYawSmoothGcd(client, p, desiredYaw, 20.0f);
 
     releaseSideKeys(client);
-    boolean walkForward = yawDiff < 48.0f;
+    boolean walkForward = yawDiff < 42.0f;
     client.options.forwardKey.setPressed(walkForward);
 
     int playerY = p.getBlockPos().getY();
@@ -102,13 +104,15 @@ public final class AtbMovement {
     boolean onIce = isStandingOnIce(client, p);
     long now = System.currentTimeMillis();
 
-    boolean wantJump = (goingUp && walkForward && dist <= 1.32) || (walkForward && p.horizontalCollision && !goingDown);
-    if (wantJump && p.isOnGround() && (now - lastJumpPressMs) > 220L) {
+    if (jumpHoldTicks > 0) {
+      jumpHoldTicks--;
+      client.options.jumpKey.setPressed(jumpHoldTicks > 0);
+    } else if (walkForward && p.isOnGround() && ((goingUp && dist <= 1.18) || (p.horizontalCollision && !goingDown))) {
       setSneak(client, false);
       client.options.jumpKey.setPressed(true);
-      lastJumpPressMs = now;
-      noSneakUntilMs = now + 380L;
-    } else if (!p.isOnGround() || (now - lastJumpPressMs) > 120L) {
+      jumpHoldTicks = 2;
+      noSneakUntilMs = now + 460L;
+    } else {
       client.options.jumpKey.setPressed(false);
     }
 
@@ -126,31 +130,36 @@ public final class AtbMovement {
   ) {
     ClientPlayerEntity p = client.player;
     if (p == null || blockPos == null) return;
-    long now = System.currentTimeMillis();
-
+    rotator.cancel();
+    client.options.sprintKey.setPressed(false);
     setSneak(client, false);
     releaseSideKeys(client);
 
     double dx = (blockPos.getX() + 0.5) - p.getX(), dz = (blockPos.getZ() + 0.5) - p.getZ();
     double dist = Math.hypot(dx, dz);
     float desiredYaw = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0);
-    float yawDiff = steerYawSmoothGcd(client, p, desiredYaw, 20.0f);
+    float yawDiff = steerYawSmoothGcd(client, p, desiredYaw, 22.0f);
 
-    boolean walkForward = yawDiff < 52.0f;
+    boolean walkForward = yawDiff < 40.0f;
     client.options.forwardKey.setPressed(walkForward);
 
-    if (walkForward && p.isOnGround() && (dist <= 1.38 || p.horizontalCollision) && (now - lastJumpPressMs) > 220L) {
+    if (jumpHoldTicks > 0) {
+      jumpHoldTicks--;
+      client.options.jumpKey.setPressed(jumpHoldTicks > 0);
+    } else if (walkForward && p.isOnGround() && (dist <= 1.18 || p.horizontalCollision)) {
       client.options.jumpKey.setPressed(true);
-      lastJumpPressMs = now;
-      noSneakUntilMs = now + 420L;
-    } else if (!p.isOnGround() || (now - lastJumpPressMs) > 120L) {
+      jumpHoldTicks = 2;
+      noSneakUntilMs = System.currentTimeMillis() + 480L;
+    } else {
       client.options.jumpKey.setPressed(false);
     }
   }
 
-  public static void sneakEdgePeek(MinecraftClient client, BlockPos targetPos) {
+  public static void sneakEdgePeek(MinecraftClient client, BlockPos targetPos, LegitRotator rotator) {
     ClientPlayerEntity p = client.player;
     if (p == null) return;
+    rotator.cancel();
+    client.options.sprintKey.setPressed(false);
     setSneak(client, true);
     client.options.jumpKey.setPressed(false);
     releaseSideKeys(client);
@@ -166,7 +175,7 @@ public final class AtbMovement {
       double sens = client.options.getMouseSensitivity().getValue();
       double f = sens * 0.6 + 0.2;
       double gcd = Math.max(0.01, f * f * f * 1.2);
-      float step = MathHelper.clamp(diff * 0.42f, -maxStepDeg, maxStepDeg);
+      float step = MathHelper.clamp(diff * 0.45f, -maxStepDeg, maxStepDeg);
       if (Math.abs(step) < gcd) step = (float) (Math.signum(diff) * gcd);
       p.setYaw(p.getYaw() + (float) (Math.round(step / gcd) * gcd));
     }
@@ -186,8 +195,8 @@ public final class AtbMovement {
     double rx = -dirZ, rz = dirX;
     double ax = p.getX() + dirX * 0.34, az = p.getZ() + dirZ * 0.34;
     return isAirFloor(c, ax, y1, az)
-      || isAirFloor(c, ax + rx * 0.25, y1, az + rz * 0.25)
-      || isAirFloor(c, ax - rx * 0.25, y1, az - rz * 0.25);
+      || isAirFloor(c, ax + rx * 0.24, y1, az + rz * 0.24)
+      || isAirFloor(c, ax - rx * 0.24, y1, az - rz * 0.24);
   }
 
   public static boolean keepSafeWalk(MinecraftClient c) {
@@ -212,14 +221,14 @@ public final class AtbMovement {
     if (c == null || c.options == null) return;
     c.options.forwardKey.setPressed(false);
     c.options.jumpKey.setPressed(false);
+    c.options.sprintKey.setPressed(false);
+    jumpHoldTicks = 0;
     releaseSideKeys(c);
   }
 
   public static void stopMove(MinecraftClient c, boolean releaseSneak) {
     releaseMoveKeys(c);
-    if (c != null && c.options != null && releaseSneak && !keepSafeWalk(c)) {
-      setSneak(c, false);
-    }
+    if (c != null && c.options != null && releaseSneak && !keepSafeWalk(c)) setSneak(c, false);
   }
 
   public static boolean entityBlocking(MinecraftClient c, BlockPos pos) {
