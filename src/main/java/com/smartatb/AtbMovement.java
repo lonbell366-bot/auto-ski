@@ -52,8 +52,8 @@ public final class AtbMovement {
       && player.getBoundingBox().intersects(new Box(t.pos()))) {
       return false;
     }
-    boolean hasDir = AtbEasyPlace.getRequiredPlayerLookDir(t.expected()) != null;
-    double allowedReach = hasDir
+    Direction reqLook = AtbEasyPlace.getRequiredPlayerLookDir(t.expected());
+    double allowedReach = (reqLook != null)
       ? Math.max(4.2, Config.get().maxPlaceReach)
       : Math.max(3.5, Config.get().closePlaceReach);
 
@@ -61,7 +61,10 @@ public final class AtbMovement {
       return false;
     }
     if (t.needsBreak()) return true;
-    return easyPlace.solveLegitPlacement(client.world, player, t.pos(), t.expected(), allowedReach, hasDir).isPresent();
+
+    boolean mustBeNatural = (reqLook != null && reqLook != Direction.UP
+      && player.getBlockPos().getSquaredDistance(t.pos()) > 7.5);
+    return easyPlace.solveLegitPlacement(client.world, player, t.pos(), t.expected(), allowedReach, mustBeNatural).isPresent();
   }
 
   public static boolean isPlayerStopped(ClientPlayerEntity player) {
@@ -246,6 +249,15 @@ public final class AtbMovement {
     return stack.getEnchantments().getEnchantments().stream().anyMatch(e -> e.matchesKey(Enchantments.SILK_TOUCH));
   }
 
+  public static void aimForPlan(ClientPlayerEntity p, AtbEasyPlace.PlacementPlan plan, LegitRotator rotator, HumanDelay delay) {
+    if (plan.requiredLookDir() != null && !plan.naturalAnglesMatch()) {
+      float[] ang = AtbEasyPlace.computeEasyPlaceAngles(plan.requiredLookDir(), plan.lookNeedsFull3D(), p.getYaw());
+      rotator.aimAngles(p, ang[0], ang[1], delay);
+    } else {
+      rotator.aimAt(p, plan.hitPoint(), delay);
+    }
+  }
+
   public static boolean placeHit(MinecraftClient client, ClientPlayerEntity player, BlockHitResult hit, boolean isFluid, HumanDelay delay) {
     ActionResult res;
     AtbEasyPlace.internalPlacing = true;
@@ -258,6 +270,30 @@ public final class AtbMovement {
     if (res.isAccepted()) player.swingHand(Hand.MAIN_HAND);
     delay.markActed(HumanDelay.ActionType.PLACE_BLOCK);
     return res.isAccepted();
+  }
+
+  public static String describeState(BlockState s) {
+    if (s.isAir()) return "Server chan/Air";
+    if (s.contains(net.minecraft.state.property.Properties.FACING)) return "facing=" + s.get(net.minecraft.state.property.Properties.FACING).asString();
+    if (s.contains(net.minecraft.state.property.Properties.HORIZONTAL_FACING)) return "facing=" + s.get(net.minecraft.state.property.Properties.HORIZONTAL_FACING).asString();
+    return s.getBlock().getName().getString();
+  }
+
+  public static BlockHitResult resolveActHit(
+    MinecraftClient client, ClientPlayerEntity p, AtbEasyPlace easyPlace, AtbEasyPlace.PlacementPlan plan,
+    LegitRotator rotator, HumanDelay delay, int aimRetry
+  ) {
+    double rayReach = Math.max(4.4, Config.get().maxPlaceReach);
+    if (plan.requiredLookDir() != null && !plan.naturalAnglesMatch()) {
+      return new BlockHitResult(plan.hitPoint(), plan.supportFace(), plan.supportPos(), false);
+    }
+    BlockHitResult hit = rotator.verifyLegitRaycast(client, plan.supportPos(), plan.supportFace(), rayReach);
+    if (hit != null) return hit;
+    if (aimRetry == 0) {
+      rotator.aimAt(p, LegitRotator.facePoint(plan.supportPos(), plan.supportFace(), 0.5, 0.5), delay);
+      return null;
+    }
+    return easyPlace.raycastDirectToPoint(client.world, p, plan.hitPoint(), plan.supportPos(), plan.supportFace(), rayReach);
   }
 
   public static boolean tickBreak(MinecraftClient client, ClientPlayerEntity player, BlockPos pos, HumanDelay delay) {
