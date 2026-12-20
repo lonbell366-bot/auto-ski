@@ -18,18 +18,13 @@ public final class AtbPathfinder {
     BlockState expectedState, int buildLayerY, CoopSync coop
   ) {
     boolean startOnTop = start.getY() >= buildLayerY + 1;
-    boolean hasDir = expectedState != null && AtbEasyPlace.getRequiredPlayerLookDir(expectedState) != null;
-
-    if (startOnTop) {
-      List<BlockPos> strictTop = searchPath(world, player, start, target, expectedState, buildLayerY + 1, buildLayerY, coop, hasDir);
-      if (!strictTop.isEmpty()) return strictTop;
-    }
-    return searchPath(world, player, start, target, expectedState, Math.min(start.getY(), buildLayerY), buildLayerY, coop, false);
+    int lockedMinY = startOnTop ? (buildLayerY + 1) : Math.min(start.getY(), buildLayerY);
+    return searchPath(world, player, start, target, expectedState, lockedMinY, buildLayerY, coop);
   }
 
   private List<BlockPos> searchPath(
     ClientWorld world, ClientPlayerEntity player, BlockPos start, BlockPos target,
-    BlockState expectedState, int minAllowedY, int buildLayerY, CoopSync coop, boolean requireNaturalHit
+    BlockState expectedState, int minAllowedY, int buildLayerY, CoopSync coop
   ) {
     PriorityQueue<Node> open = new PriorityQueue<>(Comparator.comparingDouble(Node::f));
     Map<BlockPos, Double> bestG = new HashMap<>();
@@ -42,7 +37,7 @@ public final class AtbPathfinder {
     Node closestOverall = startNode;
     double closestD2 = start.getSquaredDistance(target);
     boolean hasDir = expectedState != null && AtbEasyPlace.getRequiredPlayerLookDir(expectedState) != null;
-    double reachCheck = Math.max(4.1, AtbCore.Config.get().maxPlaceReach);
+    double reachCheck = Math.max(4.15, AtbCore.Config.get().maxPlaceReach);
 
     int steps = 0;
     while (!open.isEmpty() && steps++ < 2600) {
@@ -67,7 +62,7 @@ public final class AtbPathfinder {
       for (BlockPos nxt : neighbors(world, cur.pos, minAllowedY)) {
         if (nxt.equals(target) || nxt.up().equals(target)) continue;
         double cost = Math.sqrt(cur.pos.getSquaredDistance(nxt));
-        if (nxt.getY() < buildLayerY + 1) cost += 4.0;
+        if (nxt.getY() < buildLayerY + 1) cost += 6.0;
         if (isSlipperyIce(world, nxt.down())) cost += 1.2;
         if (coop != null && coop.isEnabled()) cost += coop.getAvoidancePenalty(nxt);
 
@@ -78,29 +73,28 @@ public final class AtbPathfinder {
         }
       }
     }
-    if (requireNaturalHit) return List.of();
     if (bestAnyInReach != null) return smoothPath(world, rebuild(bestAnyInReach));
     return closestOverall != startNode ? smoothPath(world, rebuild(closestOverall)) : List.of();
   }
 
-  public List<BlockPos> findPathAdjacent(ClientWorld world, BlockPos start, BlockPos blockToClimb, CoopSync coop) {
-    int minAllowedY = Math.min(start.getY(), blockToClimb.getY()) - 1;
+  public List<BlockPos> findPathToTopOf(ClientWorld world, BlockPos start, BlockPos blockToClimb, CoopSync coop) {
+    BlockPos goal = blockToClimb.up();
+    int minAllowedY = Math.min(start.getY(), blockToClimb.getY());
     PriorityQueue<Node> open = new PriorityQueue<>(Comparator.comparingDouble(Node::f));
     Map<BlockPos, Double> bestG = new HashMap<>();
-    Node startNode = new Node(start, 0.0, Math.sqrt(start.getSquaredDistance(blockToClimb)), null);
+    Node startNode = new Node(start, 0.0, Math.sqrt(start.getSquaredDistance(goal)), null);
     open.add(startNode);
     bestG.put(start, 0.0);
 
     Node closest = startNode;
-    double closestD2 = start.getSquaredDistance(blockToClimb);
+    double closestD2 = start.getSquaredDistance(goal);
 
     int steps = 0;
     while (!open.isEmpty() && steps++ < 1500) {
       Node cur = open.poll();
-      double d2 = cur.pos.getSquaredDistance(blockToClimb);
+      if (cur.pos.equals(goal)) return smoothPath(world, rebuild(cur));
+      double d2 = cur.pos.getSquaredDistance(goal);
       if (d2 < closestD2) { closestD2 = d2; closest = cur; }
-      if (cur.pos.equals(blockToClimb.up())) return smoothPath(world, rebuild(cur));
-      if (d2 <= 2.1 && Math.abs(cur.pos.getY() - blockToClimb.getY()) <= 1) return smoothPath(world, rebuild(cur));
 
       for (BlockPos nxt : neighbors(world, cur.pos, minAllowedY)) {
         double cost = Math.sqrt(cur.pos.getSquaredDistance(nxt));
@@ -108,7 +102,7 @@ public final class AtbPathfinder {
         double ng = cur.g + cost;
         if (ng < bestG.getOrDefault(nxt, Double.MAX_VALUE)) {
           bestG.put(nxt, ng);
-          open.add(new Node(nxt, ng, ng + Math.sqrt(nxt.getSquaredDistance(blockToClimb)), cur));
+          open.add(new Node(nxt, ng, ng + Math.sqrt(nxt.getSquaredDistance(goal)), cur));
         }
       }
     }
@@ -158,7 +152,7 @@ public final class AtbPathfinder {
     int[][] dirs = {{1,0},{-1,0},{0,1},{0,-1},{1,1},{1,-1},{-1,1},{-1,-1}};
     for (int[] d : dirs) {
       int dx = d[0], dz = d[1];
-      if (dx != 0 && dz != 0 && (!isPassable(w, p.add(dx, 0, 0)) || !isPassable(w, p.add(0, 0, dz)))) continue;
+      if (dx != 0 && dz != 0 && (!canStand(w, p.add(dx, 0, 0)) || !canStand(w, p.add(0, 0, dz)))) continue;
       BlockPos flat = p.add(dx, 0, dz);
       if (flat.getY() >= minAllowedY && canStand(w, flat)) { list.add(flat); continue; }
       BlockPos up = p.add(dx, 1, dz);
