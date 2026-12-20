@@ -161,7 +161,7 @@ public final class AtbCore {
       float deltaYaw = MathHelper.wrapDegrees(desiredYaw - player.getYaw());
       float deltaPitch = desiredPitch - player.getPitch();
       float angularDist = (float) Math.hypot(deltaYaw, deltaPitch);
-      if (angularDist < 0.35f) { active = false; return; }
+      if (angularDist < 0.25f) { active = false; return; }
 
       this.startYaw = player.getYaw();
       this.startPitch = player.getPitch();
@@ -169,14 +169,14 @@ public final class AtbCore {
       this.targetPitch = desiredPitch;
 
       ThreadLocalRandom rng = ThreadLocalRandom.current();
-      float curveBias = (float) rng.nextDouble(-0.15, 0.15) * angularDist;
-      this.ctrlYaw = startYaw + deltaYaw * (float) rng.nextDouble(0.40, 0.60) + curveBias * 0.25f;
+      float curveBias = (float) rng.nextDouble(-0.14, 0.14) * angularDist;
+      this.ctrlYaw = startYaw + deltaYaw * (float) rng.nextDouble(0.40, 0.60) + curveBias * 0.24f;
       this.ctrlPitch = MathHelper.clamp(
-        startPitch + deltaPitch * (float) rng.nextDouble(0.40, 0.60) + curveBias * 0.15f, -89.4f, 89.4f
+        startPitch + deltaPitch * (float) rng.nextDouble(0.40, 0.60) + curveBias * 0.14f, -89.4f, 89.4f
       );
 
-      long baseMs = Math.round(75 + angularDist * rng.nextDouble(1.3, 2.2));
-      this.animDurationMs = HumanDelay.sampleGaussian(Math.max(65, baseMs - 30), Math.min(440, baseMs + 70), baseMs, 24.0);
+      long baseMs = Math.round(70 + angularDist * rng.nextDouble(1.2, 2.0));
+      this.animDurationMs = HumanDelay.sampleGaussian(Math.max(60, baseMs - 28), Math.min(420, baseMs + 65), baseMs, 22.0);
       this.animStartMs = System.currentTimeMillis();
       this.active = true;
       delayEngine.markActed(HumanDelay.ActionType.ROTATE_RETARGET);
@@ -188,15 +188,15 @@ public final class AtbCore {
       float t = MathHelper.clamp((float) elapsed / (float) Math.max(1L, animDurationMs), 0f, 1f);
       float e = t * t * (3f - 2f * t), inv = 1f - e;
 
-      float desiredYaw = inv * inv * startYaw + 2f * inv * e * ctrlYaw + e * e * targetYaw;
-      float desiredPitch = inv * inv * startPitch + 2f * inv * e * ctrlPitch + e * e * targetPitch;
+      float desiredYaw = (t >= 1.0f) ? targetYaw : (inv * inv * startYaw + 2f * inv * e * ctrlYaw + e * e * targetYaw);
+      float desiredPitch = (t >= 1.0f) ? targetPitch : (inv * inv * startPitch + 2f * inv * e * ctrlPitch + e * e * targetPitch);
 
       double sens = client.options.getMouseSensitivity().getValue();
       double f = sens * 0.6 + 0.2;
       double gcd = Math.max(0.01, f * f * f * 1.2);
 
       float rawDy = MathHelper.clamp(MathHelper.wrapDegrees(desiredYaw - client.player.getYaw()), -28.0f, 28.0f);
-      float rawDp = MathHelper.clamp(desiredPitch - client.player.getPitch(), -22.0f, 22.0f);
+      float rawDp = MathHelper.clamp(desiredPitch - client.player.getPitch(), -24.0f, 24.0f);
 
       float snappedYaw = (float) (Math.round(rawDy / gcd) * gcd);
       float snappedPitch = (float) (Math.round(rawDp / gcd) * gcd);
@@ -206,7 +206,7 @@ public final class AtbCore {
 
       float remYaw = Math.abs(MathHelper.wrapDegrees(targetYaw - client.player.getYaw()));
       float remPitch = Math.abs(targetPitch - client.player.getPitch());
-      if (t >= 1.0f && ((remYaw < 0.8f && remPitch < 0.8f) || elapsed > animDurationMs + 220L)) {
+      if (t >= 1.0f && ((remYaw <= gcd + 0.35f && remPitch <= gcd + 0.35f) || elapsed > animDurationMs + 180L)) {
         active = false;
       }
     }
