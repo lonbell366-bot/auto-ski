@@ -31,6 +31,17 @@ public final class AtbEasyPlace {
 
   public static volatile boolean internalPlacing = false;
 
+  private static final double[][] UV_GRID_FULL = {
+    {0.50, 0.50}, {0.86, 0.86}, {0.14, 0.86}, {0.50, 0.88},
+    {0.86, 0.50}, {0.14, 0.50}, {0.86, 0.16}, {0.14, 0.16}, {0.50, 0.16}
+  };
+  private static final double[][] UV_GRID_TOP = {
+    {0.50, 0.80}, {0.84, 0.82}, {0.16, 0.82}, {0.50, 0.88}
+  };
+  private static final double[][] UV_GRID_BOT = {
+    {0.50, 0.22}, {0.84, 0.20}, {0.16, 0.20}, {0.50, 0.14}
+  };
+
   public record PlacementPlan(
     BlockPos targetPos,
     BlockPos supportPos,
@@ -48,7 +59,6 @@ public final class AtbEasyPlace {
   private boolean manualSneakHeld = false;
   private BlockPos lockedManualPos = null;
   private BlockState lockedManualState = null;
-  private int manualSettleTicks = 0;
 
   public static Direction getRequiredPlayerLookDir(BlockState expected) {
     if (!Config.get().easyPlaceAlignFacing || expected == null) return null;
@@ -73,24 +83,6 @@ public final class AtbEasyPlace {
     if (expected == null) return false;
     Block b = expected.getBlock();
     return expected.contains(Properties.FACING) && !(b instanceof HopperBlock) && !(b instanceof RodBlock);
-  }
-
-  public static float directionToYaw(Direction dir) {
-    return switch (dir) {
-      case SOUTH -> 0.0f;
-      case WEST  -> 90.0f;
-      case NORTH -> 180.0f;
-      case EAST  -> -90.0f;
-      default -> 0.0f;
-    };
-  }
-
-  public static float[] computeEasyPlaceAngles(Direction requiredLookDir, boolean full3D, float currentYaw) {
-    ThreadLocalRandom rng = ThreadLocalRandom.current();
-    float yj = (float) rng.nextDouble(-1.8, 1.8), pj = (float) rng.nextDouble(-1.6, 1.6);
-    if (requiredLookDir == Direction.DOWN) return new float[]{currentYaw + yj, MathHelper.clamp(78.0f + pj, 66.0f, 86.0f)};
-    if (requiredLookDir == Direction.UP) return new float[]{currentYaw + yj, MathHelper.clamp(-78.0f + pj, -86.0f, -66.0f)};
-    return new float[]{directionToYaw(requiredLookDir) + yj, full3D ? (float) rng.nextDouble(-2.5, 2.5) : (12.0f + pj)};
   }
 
   public static boolean doNaturalAnglesMatch(float yaw, float pitch, Direction requiredLookDir, boolean full3D) {
@@ -120,30 +112,39 @@ public final class AtbEasyPlace {
   public static boolean canPlaceNaturallyFromStand(
     ClientWorld world, ClientPlayerEntity player, BlockPos standPos, BlockPos targetPos, BlockState expected, double maxReach
   ) {
-    Vec3d eye = new Vec3d(standPos.getX() + 0.5, standPos.getY() + 1.27, standPos.getZ() + 0.5);
+    double eyeH = Config.get().sneakBeforePlace ? 1.27 : 1.62;
+    Vec3d eye = new Vec3d(standPos.getX() + 0.5, standPos.getY() + eyeH, standPos.getZ() + 0.5);
     Direction reqLook = getRequiredPlayerLookDir(expected);
     boolean full3D = needsFull3DLook(expected);
+    Boolean upperHalf = resolveUpperHalf(expected);
     List<Direction> dirs = getAllowedSupportNeighbors(expected);
+    double[][] pts = (upperHalf == null)
+      ? new double[][]{{0.50, 0.50}, {0.86, 0.88}, {0.14, 0.88}, {0.86, 0.50}, {0.14, 0.50}}
+      : (upperHalf ? UV_GRID_TOP : UV_GRID_BOT);
 
     for (Direction neighborDir : dirs) {
       BlockPos sup = targetPos.offset(neighborDir);
-      BlockState ss = world.getBlockState(sup);
-      if (ss.isAir() || ss.isReplaceable()) continue;
+      if (!isSolidSupport(world, sup)) continue;
       Direction face = neighborDir.getOpposite();
-      Vec3d pt = LegitRotator.facePoint(sup, face, 0.5, (face.getAxis().isHorizontal() ? 0.78 : 0.5));
-      if (eye.squaredDistanceTo(pt) > maxReach * maxReach) continue;
+      if (upperHalf != null && (face == Direction.UP || face == Direction.DOWN)) {
+        boolean ok = (face == Direction.DOWN && upperHalf) || (face == Direction.UP && !upperHalf);
+        if (!ok) continue;
+      }
+      for (double[] uv : pts) {
+        Vec3d pt = LegitRotator.facePoint(sup, face, uv[0], uv[1]);
+        if (eye.squaredDistanceTo(pt) > maxReach * maxReach) continue;
+        Vec3d rayEnd = eye.add(pt.subtract(eye).normalize().multiply(maxReach));
+        BlockHitResult hit = world.raycast(new RaycastContext(
+          eye, rayEnd, RaycastContext.ShapeType.OUTLINE, RaycastContext.FluidHandling.NONE, player
+        ));
+        if (hit.getType() != HitResult.Type.BLOCK || !hit.getBlockPos().equals(sup) || hit.getSide() != face) continue;
+        if (reqLook == null) return true;
 
-      Vec3d rayEnd = eye.add(pt.subtract(eye).normalize().multiply(maxReach));
-      BlockHitResult hit = world.raycast(new RaycastContext(
-        eye, rayEnd, RaycastContext.ShapeType.OUTLINE, RaycastContext.FluidHandling.NONE, player
-      ));
-      if (hit.getType() != HitResult.Type.BLOCK || !hit.getBlockPos().equals(sup) || hit.getSide() != face) continue;
-      if (reqLook == null) return true;
-
-      double dx = pt.x - eye.x, dy = pt.y - eye.y, dz = pt.z - eye.z;
-      float yaw = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0);
-      float pitch = (float) (-Math.toDegrees(Math.atan2(dy, Math.sqrt(dx * dx + dz * dz))));
-      if (doNaturalAnglesMatch(yaw, pitch, reqLook, full3D)) return true;
+        double dx = pt.x - eye.x, dy = pt.y - eye.y, dz = pt.z - eye.z;
+        float yaw = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0);
+        float pitch = (float) (-Math.toDegrees(Math.atan2(dy, Math.sqrt(dx * dx + dz * dz))));
+        if (doNaturalAnglesMatch(yaw, pitch, reqLook, full3D)) return true;
+      }
     }
     return false;
   }
@@ -172,12 +173,7 @@ public final class AtbEasyPlace {
     List<Direction> dirs = getAllowedSupportNeighbors(expected);
     Direction reqLook = getRequiredPlayerLookDir(expected);
     boolean full3D = needsFull3DLook(expected);
-
-    double[][] uvOffsets = (upperHalf == null)
-      ? new double[][]{{0.50, 0.82}, {0.50, 0.50}, {0.30, 0.78}, {0.70, 0.78}, {0.30, 0.30}, {0.70, 0.30}}
-      : (upperHalf
-        ? new double[][]{{0.50, 0.78}, {0.30, 0.80}, {0.70, 0.80}, {0.50, 0.88}}
-        : new double[][]{{0.50, 0.24}, {0.30, 0.22}, {0.70, 0.22}, {0.50, 0.14}});
+    double[][] uvOffsets = (upperHalf == null) ? UV_GRID_FULL : (upperHalf ? UV_GRID_TOP : UV_GRID_BOT);
 
     ThreadLocalRandom rng = ThreadLocalRandom.current();
     boolean mustSneak = Config.get().sneakBeforePlace || touchesContainer(world, targetPos);
@@ -194,8 +190,8 @@ public final class AtbEasyPlace {
       }
 
       for (double[] uv : uvOffsets) {
-        double u = MathHelper.clamp(uv[0] + rng.nextDouble(-0.03, 0.03), 0.14, 0.86);
-        double v = MathHelper.clamp(uv[1] + rng.nextDouble(-0.03, 0.03), 0.14, 0.86);
+        double u = MathHelper.clamp(uv[0] + rng.nextDouble(-0.02, 0.02), 0.12, 0.88);
+        double v = MathHelper.clamp(uv[1] + rng.nextDouble(-0.02, 0.02), 0.12, 0.88);
         Vec3d pt = LegitRotator.facePoint(supportPos, clickFace, u, v);
         if (eye.squaredDistanceTo(pt) > maxReach * maxReach) continue;
         if (!hitsExactFace(world, player, eye, pt, supportPos, clickFace, maxReach)) continue;
@@ -250,7 +246,7 @@ public final class AtbEasyPlace {
 
   public boolean hasManualPending() { return lockedManualPos != null && lockedManualState != null; }
   public BlockPos getLockedManualPos() { return lockedManualPos; }
-  public void queueManualPlace(BlockPos pos, BlockState state) { lockedManualPos = pos; lockedManualState = state; manualSettleTicks = 0; }
+  public void queueManualPlace(BlockPos pos, BlockState state) { lockedManualPos = pos; lockedManualState = state; }
 
   public boolean tryAssistManualPlace(
     MinecraftClient client, BlockPos targetPos, BlockState expected, HumanDelay delay, LegitRotator rotator
@@ -260,7 +256,7 @@ public final class AtbEasyPlace {
       && !AtbSchem.LayerPlanner.isMatch(client.world.getBlockState(lockedManualPos), lockedManualState)) {
       targetPos = lockedManualPos; expected = lockedManualState;
     } else if (targetPos != null && expected != null) {
-      lockedManualPos = targetPos; lockedManualState = expected; manualSettleTicks = 0;
+      lockedManualPos = targetPos; lockedManualState = expected;
     } else { clearManualLock(); return false; }
 
     if (!delay.canAct(HumanDelay.ActionType.PLACE_BLOCK)) return false;
@@ -280,25 +276,11 @@ public final class AtbEasyPlace {
       if (!InvHelper.ensureItemInMainHand(client, needed, Config.get().buildHotbarSlot, delay)) return false;
     } else if (!client.player.getMainHandStack().isOf(needed)) { clearManualLock(); return false; }
 
-    if (plan.mustSneak() && !client.player.isSneaking()) {
+    if (plan.mustSneak() && !client.options.sneakKey.isPressed()) {
       if (delay.canAct(HumanDelay.ActionType.SNEAK_TOGGLE)) {
-        client.options.sneakKey.setPressed(true); manualSneakHeld = true; delay.markActed(HumanDelay.ActionType.SNEAK_TOGGLE);
+        AtbMovement.setSneak(client, true); manualSneakHeld = true; delay.markActed(HumanDelay.ActionType.SNEAK_TOGGLE);
       }
       return false;
-    }
-
-    if (plan.requiredLookDir() != null && !plan.naturalAnglesMatch()) {
-      if (!doNaturalAnglesMatch(client.player.getYaw(), client.player.getPitch(), plan.requiredLookDir(), plan.lookNeedsFull3D())) {
-        manualSettleTicks = 0;
-        if (!rotator.isRotating() && delay.canAct(HumanDelay.ActionType.ROTATE_RETARGET)) {
-          float[] ang = computeEasyPlaceAngles(plan.requiredLookDir(), plan.lookNeedsFull3D(), client.player.getYaw());
-          rotator.aimAngles(client.player, ang[0], ang[1], delay);
-        }
-        return false;
-      }
-      if (rotator.isRotating()) { manualSettleTicks = 0; return false; }
-      if (++manualSettleTicks < 2) return false;
-      return executeManualAction(client, new BlockHitResult(plan.hitPoint(), plan.supportFace(), plan.supportPos(), false), plan.isFluidPlace(), currentSlot, delay);
     }
 
     BlockHitResult hit = rotator.verifyLegitRaycast(client, plan.supportPos(), plan.supportFace(), Math.max(4.4, Config.get().maxPlaceReach));
@@ -307,15 +289,12 @@ public final class AtbEasyPlace {
       return false;
     }
     if (rotator.isRotating()) return false;
-    return executeManualAction(client, hit, plan.isFluidPlace(), currentSlot, delay);
-  }
 
-  private boolean executeManualAction(MinecraftClient client, BlockHitResult hit, boolean isFluid, int oldSlot, HumanDelay delay) {
     ActionResult res;
     internalPlacing = true;
     try {
       res = client.interactionManager.interactBlock(client.player, Hand.MAIN_HAND, hit);
-      if (isFluid && !res.isAccepted()) res = client.interactionManager.interactItem(client.player, Hand.MAIN_HAND);
+      if (plan.isFluidPlace() && !res.isAccepted()) res = client.interactionManager.interactItem(client.player, Hand.MAIN_HAND);
     } finally {
       internalPlacing = false;
     }
@@ -323,8 +302,8 @@ public final class AtbEasyPlace {
       client.player.swingHand(Hand.MAIN_HAND);
       delay.markActed(HumanDelay.ActionType.PLACE_BLOCK);
       clearManualLock();
-      if (Config.get().easyPlaceSwapBackAfterManual && oldSlot != InvHelper.getSelectedSlot(client.player.getInventory())) {
-        savedHotbarSlot = oldSlot;
+      if (Config.get().easyPlaceSwapBackAfterManual && currentSlot != InvHelper.getSelectedSlot(client.player.getInventory())) {
+        savedHotbarSlot = currentSlot;
         swapBackAtMs = System.currentTimeMillis() + HumanDelay.sampleGaussian(110, 220, 155, 25);
       }
       return true;
@@ -333,12 +312,13 @@ public final class AtbEasyPlace {
     return false;
   }
 
-  public void clearManualLock() { lockedManualPos = null; lockedManualState = null; manualSettleTicks = 0; }
+  public void clearManualLock() { lockedManualPos = null; lockedManualState = null; }
 
   public void releaseManualSneakIfHeld(MinecraftClient client) {
     clearManualLock();
-    if (manualSneakHeld && client != null && client.options != null) {
-      client.options.sneakKey.setPressed(false); manualSneakHeld = false;
+    if (manualSneakHeld) {
+      AtbMovement.setSneak(client, false);
+      manualSneakHeld = false;
     }
   }
 
