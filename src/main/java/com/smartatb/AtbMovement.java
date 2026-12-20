@@ -30,6 +30,21 @@ public final class AtbMovement {
 
   private AtbMovement() {}
 
+  public static void setSneak(MinecraftClient c, boolean wantSneak) {
+    if (c == null || c.options == null) return;
+    if (c.options.getSneakToggled().getValue()) {
+      if (c.options.sneakKey.isPressed() != wantSneak) {
+        c.options.sneakKey.setPressed(true);
+      }
+    } else {
+      c.options.sneakKey.setPressed(wantSneak);
+    }
+  }
+
+  public static boolean isSneakActive(MinecraftClient c) {
+    return c != null && c.options != null && c.options.sneakKey.isPressed();
+  }
+
   public static boolean canPlaceCloseAndLegit(
     MinecraftClient client, ClientPlayerEntity player, LayerPlanner.Task t, AtbEasyPlace easyPlace
   ) {
@@ -39,20 +54,19 @@ public final class AtbMovement {
     }
     boolean hasDir = AtbEasyPlace.getRequiredPlayerLookDir(t.expected()) != null;
     double allowedReach = hasDir
-      ? Math.max(4.0, Config.get().maxPlaceReach)
+      ? Math.max(4.2, Config.get().maxPlaceReach)
       : Math.max(3.5, Config.get().closePlaceReach);
 
     if (player.getEyePos().squaredDistanceTo(Vec3d.ofCenter(t.pos())) > allowedReach * allowedReach) {
       return false;
     }
     if (t.needsBreak()) return true;
-    boolean requireNatural = hasDir && player.getBlockPos().getSquaredDistance(t.pos()) > 7.5;
-    return easyPlace.solveLegitPlacement(client.world, player, t.pos(), t.expected(), allowedReach, requireNatural).isPresent();
+    return easyPlace.solveLegitPlacement(client.world, player, t.pos(), t.expected(), allowedReach, hasDir).isPresent();
   }
 
   public static boolean isPlayerStopped(ClientPlayerEntity player) {
     Vec3d v = player.getVelocity();
-    return Math.hypot(v.x, v.z) < 0.055;
+    return Math.hypot(v.x, v.z) < 0.065;
   }
 
   public static int skipCurrentPosIndex(List<BlockPos> p, BlockPos feet) {
@@ -90,7 +104,7 @@ public final class AtbMovement {
 
     boolean wantJump = (goingUp && walkForward && dist <= 1.32) || (walkForward && p.horizontalCollision && !goingDown);
     if (wantJump && p.isOnGround() && (now - lastJumpPressMs) > 220L) {
-      client.options.sneakKey.setPressed(false);
+      setSneak(client, false);
       client.options.jumpKey.setPressed(true);
       lastJumpPressMs = now;
       noSneakUntilMs = now + 380L;
@@ -99,11 +113,11 @@ public final class AtbMovement {
     }
 
     if (!p.isOnGround() || goingUp || goingDown || now < noSneakUntilMs) {
-      client.options.sneakKey.setPressed(false);
+      setSneak(client, false);
     } else {
       boolean nearLedge = Config.get().safeWalk && isMovingTowardAnyLedge(client, p, dx / dist, dz / dist);
       boolean brakeIce = onIce && dist < 1.15;
-      client.options.sneakKey.setPressed(nearLedge || brakeIce);
+      setSneak(client, nearLedge || brakeIce);
     }
   }
 
@@ -114,7 +128,7 @@ public final class AtbMovement {
     if (p == null || blockPos == null) return;
     long now = System.currentTimeMillis();
 
-    client.options.sneakKey.setPressed(false);
+    setSneak(client, false);
     releaseSideKeys(client);
 
     double dx = (blockPos.getX() + 0.5) - p.getX(), dz = (blockPos.getZ() + 0.5) - p.getZ();
@@ -137,7 +151,7 @@ public final class AtbMovement {
   public static void sneakEdgePeek(MinecraftClient client, BlockPos targetPos) {
     ClientPlayerEntity p = client.player;
     if (p == null) return;
-    client.options.sneakKey.setPressed(true);
+    setSneak(client, true);
     client.options.jumpKey.setPressed(false);
     releaseSideKeys(client);
     double dx = (targetPos.getX() + 0.5) - p.getX(), dz = (targetPos.getZ() + 0.5) - p.getZ();
@@ -151,7 +165,7 @@ public final class AtbMovement {
     if (Math.abs(diff) > 1.2f) {
       double sens = client.options.getMouseSensitivity().getValue();
       double f = sens * 0.6 + 0.2;
-      double gcd = f * f * f * 1.2;
+      double gcd = Math.max(0.01, f * f * f * 1.2);
       float step = MathHelper.clamp(diff * 0.42f, -maxStepDeg, maxStepDeg);
       if (Math.abs(step) < gcd) step = (float) (Math.signum(diff) * gcd);
       p.setYaw(p.getYaw() + (float) (Math.round(step / gcd) * gcd));
@@ -204,7 +218,7 @@ public final class AtbMovement {
   public static void stopMove(MinecraftClient c, boolean releaseSneak) {
     releaseMoveKeys(c);
     if (c != null && c.options != null && releaseSneak && !keepSafeWalk(c)) {
-      c.options.sneakKey.setPressed(false);
+      setSneak(c, false);
     }
   }
 
@@ -223,16 +237,7 @@ public final class AtbMovement {
     return stack.getEnchantments().getEnchantments().stream().anyMatch(e -> e.matchesKey(Enchantments.SILK_TOUCH));
   }
 
-  public static void aimForPlan(ClientPlayerEntity player, AtbEasyPlace.PlacementPlan plan, LegitRotator rotator, HumanDelay delay) {
-    if (plan.requiredLookDir() != null && !plan.naturalAnglesMatch()) {
-      float[] ang = AtbEasyPlace.computeEasyPlaceAngles(plan.requiredLookDir(), plan.lookNeedsFull3D(), player.getYaw());
-      rotator.aimAngles(player, ang[0], ang[1], delay);
-    } else {
-      rotator.aimAt(player, plan.hitPoint(), delay);
-    }
-  }
-
-  public static void placeHit(MinecraftClient client, ClientPlayerEntity player, BlockHitResult hit, boolean isFluid, HumanDelay delay) {
+  public static boolean placeHit(MinecraftClient client, ClientPlayerEntity player, BlockHitResult hit, boolean isFluid, HumanDelay delay) {
     ActionResult res;
     AtbEasyPlace.internalPlacing = true;
     try {
@@ -243,6 +248,7 @@ public final class AtbMovement {
     }
     if (res.isAccepted()) player.swingHand(Hand.MAIN_HAND);
     delay.markActed(HumanDelay.ActionType.PLACE_BLOCK);
+    return res.isAccepted();
   }
 
   public static boolean tickBreak(MinecraftClient client, ClientPlayerEntity player, BlockPos pos, HumanDelay delay) {
